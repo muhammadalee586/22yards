@@ -21,10 +21,10 @@ function TokenRedirectHandler() {
   }, [params, searchParams, router]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-pitch-cream dark:bg-stadium-dark">
+    <div className="min-h-screen flex items-center justify-center bg-studio-ground">
       <div className="flex flex-col items-center gap-3">
-        <Loader2 className="animate-spin text-field-green" size={32} />
-        <p className="text-sm font-medium text-gray-500">Redirecting to password reset...</p>
+        <Loader2 className="animate-spin text-turf-text" size={28} aria-hidden="true" />
+        <p className="text-sm font-medium text-studio-secondary">Redirecting to password reset...</p>
       </div>
     </div>
   );
@@ -32,7 +32,7 @@ function TokenRedirectHandler() {
 
 export default function ResetPasswordTokenPage() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-pitch-cream dark:bg-stadium-dark" />}>
+    <Suspense fallback={<div className="min-h-screen bg-studio-ground" />}>
       <TokenRedirectHandler />
     </Suspense>
   );

@@ -2,26 +2,98 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-@theme {
-  --color-field-green: #2d5a27;
-  --color-field-green-light: #4ade80;
-  --color-pitch-cream: #f5f5dc;
-  --color-ball-red: #b22222;
-  --color-ball-red-dark: #ef4444;
-  --color-boundary-white: #ffffff;
-  --color-stadium-grey: #e5e7eb;
-  --color-stadium-dark: #0f172a;
-  --color-stadium-surface: #1e293b;
+/*
+ * 22 Yards Color System — "The Floodlight Crease" (Carbon & Seam)
+ * Light Mode: Warm Pitch Bone (#F5F3EE / #FFFFFF / #EBE8E0 / #111113)
+ * Dark Mode:  Neutral Carbon Graphite (#0E0E10 / #16161A / #1F1F24 / #2A2A32 / #F4F4F6)
+ * Accents:    Outfield Emerald (#10B981) · Floodlight Gold (#F59E0B) · Seam Crimson (#E11D48)
+ */
+:root {
+  --studio-ground: #F5F3EE;
+  --studio-surface: #FFFFFF;
+  --studio-muted: #EBE8E0;
+  --studio-border: #DCD8CE;
+  --studio-border-strong: #C5C0B4;
+  --studio-ink: #111113;
+  --studio-ink-secondary: #4B4B52;
+  --studio-ink-muted: #71717A;
+  --studio-accent: #10B981;
+  --studio-accent-hover: #059669;
+  --studio-accent-active: #047857;
+  --studio-accent-ink: #09090B;
+  --studio-accent-text: #047857;
+  --studio-amber: #D97706;
+  --studio-focus: #10B981;
+  --studio-danger: #E11D48;
+  --studio-warning: #D97706;
+}
 
-  /* Custom Animations */
-  --animate-fade-in: fade-in 0.8s ease-out;
-  --animate-gradient: gradient 3s ease infinite;
+.dark {
+  --studio-ground: #0E0E10;
+  --studio-surface: #16161A;
+  --studio-muted: #1F1F24;
+  --studio-border: #2A2A32;
+  --studio-border-strong: #3E3E4A;
+  --studio-ink: #F4F4F6;
+  --studio-ink-secondary: #B4B4BC;
+  --studio-ink-muted: #9CA3AF;
+  --studio-accent: #10B981;
+  --studio-accent-hover: #34D399;
+  --studio-accent-active: #059669;
+  --studio-accent-ink: #09090B;
+  --studio-accent-text: #10B981;
+  --studio-amber: #F59E0B;
+  --studio-focus: #10B981;
+  --studio-danger: #E11D48;
+  --studio-warning: #F59E0B;
+}
+
+@theme inline {
+  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: var(--font-barlow-condensed), ui-sans-serif, system-ui, sans-serif;
+
+  --color-studio-ground: var(--studio-ground);
+  --color-studio-surface: var(--studio-surface);
+  --color-studio-muted: var(--studio-muted);
+  --color-studio-border: var(--studio-border);
+  --color-studio-border-strong: var(--studio-border-strong);
+  --color-studio-ink: var(--studio-ink);
+  --color-studio-secondary: var(--studio-ink-secondary);
+  --color-studio-subtle: var(--studio-ink-muted);
+
+  --color-turf-primary: var(--studio-accent);
+  --color-turf-primary-hover: var(--studio-accent-hover);
+  --color-turf-primary-active: var(--studio-accent-active);
+  --color-floodlight-amber: var(--studio-amber);
+
+  /* Semantic action & contrast aliases mapped to Outfield Emerald + Carbon Ink */
+  --color-turf-lime: var(--studio-accent);
+  --color-turf-lime-hover: var(--studio-accent-hover);
+  --color-turf-lime-active: var(--studio-accent-active);
+  --color-turf-ink: var(--studio-accent-ink);
+  --color-turf-text: var(--studio-accent-text);
+
+  --color-studio-danger: var(--studio-danger);
+  --color-studio-warning: var(--studio-warning);
+
+  /* Compatibility aliases */
+  --color-field-green: #10B981;
+  --color-field-green-light: #34D399;
+  --color-pitch-cream: #F5F3EE;
+  --color-ball-red: #E11D48;
+  --color-ball-red-dark: #E11D48;
+  --color-boundary-white: #FFFFFF;
+  --color-stadium-grey: #EBE8E0;
+  --color-stadium-dark: #0E0E10;
+  --color-stadium-surface: #16161A;
+
+  --animate-fade-in: fade-in 0.6s ease-out;
 }
 
 @keyframes fade-in {
   from {
     opacity: 0;
-    transform: translateY(20px);
+    transform: translateY(12px);
   }
   to {
     opacity: 1;
@@ -29,30 +101,53 @@
   }
 }
 
-@keyframes gradient {
-  0%, 100% {
-    background-position: 0% 50%;
+@keyframes undo-drain {
+  from {
+    transform: scaleX(1);
   }
-  50% {
-    background-position: 100% 50%;
+  to {
+    transform: scaleX(0);
   }
 }
 
 body {
-  background: var(--color-boundary-white);
-  color: var(--color-stadium-dark);
+  background-color: var(--studio-ground);
+  color: var(--studio-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-.dark body {
-  background: var(--color-stadium-dark);
-  color: var(--color-boundary-white);
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--studio-focus);
+  outline-offset: 2px;
 }
 
 .animate-fade-in {
-  animation: fade-in 0.8s ease-out;
+  animation: fade-in 0.6s ease-out;
 }
 
-.animate-gradient {
-  background-size: 200% 200%;
-  animation: gradient 3s ease infinite;
+.animate-undo-drain {
+  transform-origin: left center;
+  will-change: transform;
+  animation-name: undo-drain;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ping,
+  .animate-bounce,
+  .animate-pulse {
+    animation: none !important;
+  }
+
+  .animate-undo-drain {
+    animation-duration: 0.01ms !important;
+  }
 }

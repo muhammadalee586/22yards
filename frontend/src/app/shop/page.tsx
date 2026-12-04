@@ -1,109 +1,125 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
-import { ShoppingBag, Search, Filter, Plus, Minus, ShoppingCart } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Search, Plus, ShoppingCart } from 'lucide-react';
 import apiClient from '@/lib/apiClient';
 import { Product } from '@/types';
 import { useCartStore } from '@/store/useCartStore';
 import { formatPKR, getMediaUrl } from '@/lib/format';
-import CartDrawer from '@/components/cart/CartDrawer';
-import { useAuthStore } from '@/store/useAuthStore';
 import { toast } from '@/store/useToastStore';
+import TiltCard from '@/components/ui/TiltCard';
+import { EmptyState, InlineErrorState, SkeletonBlock } from '@/components/ui/StatePrimitives';
 
 export default function ShopPage() {
   const [products, setProducts] = useState<Product[]>([]);
-  const [filteredProducts, setFilteredProducts] = useState<Product[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [category, setCategory] = useState('All');
   const [loading, setLoading] = useState(true);
-  const [isCartOpen, setIsCartOpen] = useState(false);
-  
-  const { addItem, getTotalItems } = useCartStore();
-  const { user } = useAuthStore();
+  const [fetchError, setFetchError] = useState('');
+  const [retryKey, setRetryKey] = useState(0);
+
+  const { addItem, getTotalItems, openDrawer, hasHydrated: cartHydrated } = useCartStore();
 
   useEffect(() => {
+    let ignore = false;
     const fetchProducts = async () => {
       try {
+        setLoading(true);
+        setFetchError('');
         const res = await apiClient.get('/products/');
-        setProducts(res.data.results || res.data);
-        setFilteredProducts(res.data.results || res.data);
+        if (!ignore) {
+          setProducts(res.data.results || res.data);
+        }
       } catch (err) {
-        console.error("Shop fetch error:", err);
+        if (!ignore) {
+          console.error('Shop fetch error:', err);
+          setFetchError('Unable to load pro cricket gear. Please try again.');
+        }
       } finally {
-        setLoading(false);
+        if (!ignore) {
+          setLoading(false);
+        }
       }
     };
     fetchProducts();
-  }, []);
+    return () => {
+      ignore = true;
+    };
+  }, [retryKey]);
 
-  useEffect(() => {
+  const filteredProducts = useMemo(() => {
     let result = products;
     if (searchQuery) {
-      result = result.filter(p => 
-        p.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-        p.description.toLowerCase().includes(searchQuery.toLowerCase())
+      const query = searchQuery.toLowerCase();
+      result = result.filter(
+        (p) =>
+          p.name.toLowerCase().includes(query) ||
+          p.description.toLowerCase().includes(query)
       );
     }
     if (category !== 'All') {
-      result = result.filter(p => p.category_name === category);
+      result = result.filter((p) => p.category_name === category);
     }
-    setFilteredProducts(result);
+    return result;
   }, [searchQuery, category, products]);
 
-  const categories = ['All', ...new Set(products.map(p => p.category_name))];
-
-  if (loading) return (
-    <div className="min-h-screen flex items-center justify-center bg-pitch-cream dark:bg-stadium-dark">
-      <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-field-green"></div>
-    </div>
-  );
+  const categories = ['All', ...new Set(products.map((p) => p.category_name))];
+  const totalCartItems = cartHydrated ? getTotalItems() : 0;
 
   return (
-    <div className="min-h-screen bg-pitch-cream dark:bg-stadium-dark">
-      <CartDrawer isOpen={isCartOpen} onClose={() => setIsCartOpen(false)} />
-      
+    <div className="min-h-screen bg-studio-ground">
       {/* Shop Header */}
-      <div className="bg-boundary-white dark:bg-stadium-surface border-b border-stadium-grey dark:border-slate-700 sticky top-0 z-30">
-        <div className="container mx-auto px-4 py-6">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <div className="bg-studio-surface border-b border-studio-border sticky top-16 z-30 shadow-xs">
+        <div className="container mx-auto max-w-6xl px-4 py-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
-              <h1 className="text-4xl font-black text-stadium-dark dark:text-boundary-white mb-2">Pro Gear Shop</h1>
-              <p className="text-gray-500 dark:text-gray-400">Equip yourself with the best cricket gear in Karachi.</p>
+              <h1 className="text-3xl md:text-4xl font-black text-studio-ink tracking-tight mb-1">
+                Pro Gear Shop
+              </h1>
+              <p className="text-sm text-studio-secondary">
+                Match-certified bats, tape balls, and protective equipment.
+              </p>
             </div>
-            <button 
-              onClick={() => setIsCartOpen(true)}
-              className="relative p-4 bg-stadium-grey dark:bg-slate-800 rounded-2xl text-stadium-dark dark:text-boundary-white hover:bg-field-green hover:text-white transition-all group"
+            <button
+              type="button"
+              onClick={openDrawer}
+              aria-label={`Open shopping cart (${totalCartItems} items)`}
+              className="self-start md:self-auto relative inline-flex items-center gap-2.5 px-4 py-3 bg-studio-muted border border-studio-border rounded-xl text-studio-ink hover:border-studio-border-strong transition-colors cursor-pointer"
             >
-              <ShoppingCart size={24} />
-              {getTotalItems() > 0 && (
-                <span className="absolute -top-2 -right-2 bg-orange-500 text-white text-xs font-bold w-6 h-6 rounded-full flex items-center justify-center ring-4 ring-boundary-white dark:ring-stadium-surface">
-                  {getTotalItems()}
+              <ShoppingCart size={20} aria-hidden="true" />
+              <span className="text-sm font-bold">Cart</span>
+              {totalCartItems > 0 && (
+                <span className="bg-turf-lime text-turf-ink text-xs font-extrabold min-w-[1.5rem] h-6 px-1.5 rounded-full flex items-center justify-center tabular-nums">
+                  {totalCartItems}
                 </span>
               )}
             </button>
           </div>
 
           {/* Filters Bar */}
-          <div className="mt-8 flex flex-col md:flex-row gap-4">
+          <div className="mt-6 flex flex-col md:flex-row gap-3">
             <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={20} />
-              <input 
-                type="text" 
-                placeholder="Search for bats, balls, pads..." 
-                className="w-full pl-10 pr-4 py-3 rounded-xl border border-stadium-grey dark:border-slate-700 bg-white dark:bg-stadium-dark text-gray-800 dark:text-white focus:ring-2 ring-field-green outline-none transition-all"
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-studio-subtle" size={17} aria-hidden="true" />
+              <input
+                type="text"
+                aria-label="Search gear"
+                placeholder="Search for bats, balls, pads..."
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
             </div>
-            <div className="flex gap-2 overflow-x-auto pb-2">
-              {categories.map(cat => (
-                <button 
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {categories.map((cat) => (
+                <button
                   key={cat}
+                  type="button"
+                  aria-pressed={category === cat}
                   onClick={() => setCategory(cat)}
-                  className={`px-4 py-2 rounded-full text-sm font-bold whitespace-nowrap transition-all ${
-                    category === cat 
-                      ? 'bg-field-green text-white shadow-md' 
-                      : 'bg-stadium-grey dark:bg-slate-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-slate-700'
+                  className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-colors cursor-pointer ${
+                    category === cat
+                      ? 'bg-turf-lime text-turf-ink border-turf-lime font-extrabold'
+                      : 'bg-studio-muted border-studio-border text-studio-secondary hover:text-studio-ink hover:border-studio-border-strong'
                   }`}
                 >
                   {cat}
@@ -115,52 +131,93 @@ export default function ShopPage() {
       </div>
 
       {/* Products Grid */}
-      <div className="container mx-auto px-4 py-12">
-        {filteredProducts.length === 0 ? (
-          <div className="text-center py-20">
-            <div className="p-6 bg-stadium-grey dark:bg-slate-800 rounded-full w-20 h-20 mx-auto mb-4 flex items-center justify-center">
-              <Search size={32} className="text-gray-400" />
-            </div>
-            <h3 className="text-xl font-bold text-gray-800 dark:text-white mb-2">No gear found</h3>
-            <p className="text-gray-500 dark:text-gray-400">Try adjusting your search or category filters.</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-8">
-            {filteredProducts.map((product) => (
-              <div key={product.id} className="group bg-boundary-white dark:bg-stadium-surface rounded-3xl overflow-hidden border border-stadium-grey dark:border-slate-700 hover:shadow-xl transition-all transform hover:-translate-y-1">
-                <div className="relative h-64 overflow-hidden">
-                  <img
-                    src={getMediaUrl(product.main_image)}
-                    alt={product.name}
-                    className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-                  />
-                  <div className="absolute top-4 right-4">
-                    <span className="px-3 py-1 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm text-xs font-black rounded-full text-stadium-dark dark:text-boundary-white">
-                      {product.category_name}
-                    </span>
-                  </div>
-                </div>
-                <div className="p-6">
-                  <h3 className="text-lg font-black text-stadium-dark dark:text-boundary-white mb-2 line-clamp-1">{product.name}</h3>
-                  <p className="text-sm text-gray-500 dark:text-gray-400 mb-4 line-clamp-2 h-10">{product.description}</p>
-                  <div className="flex items-center justify-between mt-6">
-                    <span className="text-2xl font-black text-field-green dark:text-field-green-light">
-                      {formatPKR(product.price)}
-                    </span>
-                    <button 
-                      onClick={() => {
-                        addItem(product, 1);
-                        toast.success(`${product.name} added to cart! 🛒`);
-                      }}
-                      className="p-3 bg-stadium-dark dark:bg-boundary-white text-white dark:text-stadium-dark rounded-2xl hover:bg-field-green dark:hover:bg-field-green-light transition-all shadow-sm transform active:scale-90 cursor-pointer"
-                      title="Add to Cart"
-                    >
-                      <Plus size={20} />
-                    </button>
-                  </div>
+      <div className="container mx-auto max-w-6xl px-4 py-10">
+        {fetchError ? (
+          <InlineErrorState
+            title="Could not load shop catalog"
+            message={fetchError}
+            onRetry={() => setRetryKey((k) => k + 1)}
+          />
+        ) : loading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-7">
+            {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+              <div
+                key={i}
+                className="bg-studio-surface rounded-2xl border border-studio-border overflow-hidden p-5 space-y-4"
+              >
+                <SkeletonBlock className="h-52 w-full rounded-xl" />
+                <SkeletonBlock className="h-5 w-3/4" />
+                <SkeletonBlock className="h-8 w-full" />
+                <div className="flex justify-between items-center pt-2">
+                  <SkeletonBlock className="h-6 w-24" />
+                  <SkeletonBlock className="h-10 w-10 rounded-xl" />
                 </div>
               </div>
             ))}
+          </div>
+        ) : filteredProducts.length === 0 ? (
+          <EmptyState
+            icon={<Search size={24} aria-hidden="true" />}
+            title="No gear matches your filters"
+            description="Try adjusting your search keywords or switching back to all equipment categories."
+            actionLabel="Clear Filters"
+            onAction={() => {
+              setSearchQuery('');
+              setCategory('All');
+            }}
+          />
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-7">
+            {filteredProducts.map((product) => {
+              const outOfStock = !product.is_available || product.stock <= 0;
+              return (
+                <TiltCard key={product.id} className="h-full rounded-2xl">
+                  <div className="group h-full bg-studio-surface border border-studio-border hover:border-studio-border-strong shadow-sm rounded-2xl overflow-hidden flex flex-col transition-colors">
+                    <div className="relative h-56 overflow-hidden bg-studio-muted">
+                      <img
+                        src={getMediaUrl(product.main_image)}
+                        alt={product.name}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      />
+                      <div className="absolute top-3.5 right-3.5">
+                        <span className="px-2.5 py-1 bg-studio-surface border border-studio-border shadow-sm text-[11px] font-bold rounded-lg text-studio-ink">
+                          {product.category_name}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="p-5 flex-1 flex flex-col justify-between">
+                      <div>
+                        <h3 className="text-base font-extrabold text-studio-ink mb-1.5 line-clamp-1">
+                          {product.name}
+                        </h3>
+                        <p className="text-xs text-studio-secondary mb-4 line-clamp-2 h-8 leading-relaxed">
+                          {product.description}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between pt-3 border-t border-studio-border">
+                        <span className="text-lg font-extrabold text-studio-ink tabular-nums">
+                          {formatPKR(product.price)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={outOfStock}
+                          onClick={() => {
+                            addItem(product, 1);
+                            toast.success(`${product.name} added to cart.`);
+                          }}
+                          aria-label={outOfStock ? `${product.name} is out of stock` : `Add ${product.name} to cart`}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-xs font-extrabold rounded-xl transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                          title={outOfStock ? 'Out of Stock' : 'Add to Cart'}
+                        >
+                          {!outOfStock && <Plus size={16} aria-hidden="true" />}
+                          <span>{outOfStock ? 'Out of Stock' : 'Add'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </TiltCard>
+              );
+            })}
           </div>
         )}
       </div>

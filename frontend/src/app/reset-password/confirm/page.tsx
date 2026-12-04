@@ -1,13 +1,12 @@
 "use client";
 
 import React, { useState, Suspense } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import apiClient from '@/lib/apiClient';
 import { Lock, Eye, EyeOff, CheckCircle2, AlertCircle, ArrowLeft, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 
 function ResetPasswordConfirmForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const uid = searchParams.get('uid');
   const token = searchParams.get('token');
@@ -20,24 +19,23 @@ function ResetPasswordConfirmForm() {
   const [error, setError] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
 
-  // If link is missing token or uid
   if (!uid || !token) {
     return (
       <div className="text-center py-4 space-y-6">
-        <div className="w-16 h-16 bg-red-100 dark:bg-red-950/40 text-red-600 rounded-full flex items-center justify-center mx-auto">
-          <AlertCircle size={36} />
+        <div className="w-14 h-14 bg-studio-danger/10 border border-studio-danger/30 text-studio-danger rounded-2xl flex items-center justify-center mx-auto">
+          <AlertCircle size={28} aria-hidden="true" />
         </div>
         <div>
-          <h2 className="text-2xl font-black text-stadium-dark dark:text-boundary-white mb-2">
+          <h2 className="text-2xl font-black text-studio-ink mb-2">
             Invalid Reset Link
           </h2>
-          <p className="text-sm text-gray-600 dark:text-gray-400">
+          <p className="text-sm text-studio-secondary">
             This password reset link is invalid or incomplete. Please request a new password reset link.
           </p>
         </div>
         <Link
           href="/reset-password"
-          className="inline-block w-full py-3.5 bg-field-green hover:bg-field-green-light text-white font-bold rounded-xl transition-all shadow-md"
+          className="inline-block w-full py-3 bg-turf-lime hover:bg-turf-lime-hover text-turf-ink text-sm font-extrabold rounded-xl transition-colors"
         >
           Request New Link
         </Link>
@@ -102,22 +100,22 @@ function ResetPasswordConfirmForm() {
   if (isSuccess) {
     return (
       <div className="text-center py-4 space-y-6">
-        <div className="w-16 h-16 bg-green-100 dark:bg-green-950/40 text-field-green dark:text-field-green-light rounded-full flex items-center justify-center mx-auto shadow-sm">
-          <CheckCircle2 size={36} />
+        <div className="w-14 h-14 bg-turf-lime/15 border border-turf-lime/35 text-turf-text rounded-2xl flex items-center justify-center mx-auto">
+          <CheckCircle2 size={28} aria-hidden="true" />
         </div>
 
         <div>
-          <h2 className="text-2xl font-black text-stadium-dark dark:text-boundary-white mb-2">
-            Password Reset Complete!
+          <h2 className="text-2xl font-black text-studio-ink mb-2">
+            Password Reset Complete
           </h2>
-          <p className="text-sm text-gray-600 dark:text-gray-400 leading-relaxed">
+          <p className="text-sm text-studio-secondary leading-relaxed">
             Your password has been changed successfully. You can now use your new password to sign in.
           </p>
         </div>
 
         <Link
           href="/login"
-          className="inline-block w-full py-3.5 bg-field-green hover:bg-field-green-light text-white font-bold rounded-xl transition-all shadow-md text-center"
+          className="inline-block w-full py-3 bg-turf-lime hover:bg-turf-lime-hover text-turf-ink text-sm font-extrabold rounded-xl transition-colors text-center"
         >
           Sign In Now
         </Link>
@@ -128,68 +126,72 @@ function ResetPasswordConfirmForm() {
   return (
     <>
       <div className="text-center mb-8">
-        <h1 className="text-3xl font-black text-field-green dark:text-field-green-light mb-2">
+        <h1 className="text-3xl font-black text-studio-ink tracking-tight mb-2">
           Set New Password
         </h1>
-        <p className="text-gray-500 dark:text-gray-400 text-sm">
+        <p className="text-studio-secondary text-sm">
           Please enter your new password below.
         </p>
       </div>
 
       {error && (
-        <div className="mb-6 p-4 bg-red-100 dark:bg-red-950/40 text-red-700 dark:text-red-300 rounded-xl text-sm font-medium border border-red-200 dark:border-red-900/50 flex items-start gap-2">
-          <AlertCircle size={18} className="flex-shrink-0 mt-0.5" />
+        <div role="alert" className="mb-6 p-3.5 bg-studio-danger/10 text-studio-danger rounded-xl text-xs font-semibold border border-studio-danger/30 flex items-start gap-2">
+          <AlertCircle size={16} className="flex-shrink-0 mt-0.5" aria-hidden="true" />
           <span>{error}</span>
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-6">
+      <form onSubmit={handleSubmit} className="space-y-5">
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+          <label htmlFor="new-pass-1" className="block text-sm font-semibold text-studio-ink mb-2">
             New Password
           </label>
           <div className="relative">
-            <Lock className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+            <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-studio-subtle" size={17} aria-hidden="true" />
             <input
+              id="new-pass-1"
               type={showPass1 ? 'text' : 'password'}
               required
               minLength={8}
               placeholder="Minimum 8 characters"
-              className="w-full pl-10 pr-12 py-3 rounded-xl border border-stadium-grey dark:border-slate-700 bg-boundary-white dark:bg-stadium-dark text-gray-800 dark:text-white focus:ring-2 ring-field-green outline-none transition-all placeholder:text-gray-400"
+              className="w-full pl-10 pr-12 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors placeholder:text-studio-subtle"
               value={newPassword1}
               onChange={(e) => setNewPassword1(e.target.value)}
             />
             <button
               type="button"
               onClick={() => setShowPass1(!showPass1)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-field-green transition-colors"
+              aria-label={showPass1 ? 'Hide password' : 'Show password'}
+              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md text-studio-subtle hover:text-studio-ink transition-colors cursor-pointer"
             >
-              {showPass1 ? <EyeOff size={18} /> : <Eye size={18} />}
+              {showPass1 ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
             </button>
           </div>
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+          <label htmlFor="new-pass-2" className="block text-sm font-semibold text-studio-ink mb-2">
             Confirm New Password
           </label>
           <div className="relative">
-            <Lock className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+            <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-studio-subtle" size={17} aria-hidden="true" />
             <input
+              id="new-pass-2"
               type={showPass2 ? 'text' : 'password'}
               required
               minLength={8}
               placeholder="Re-enter your new password"
-              className="w-full pl-10 pr-12 py-3 rounded-xl border border-stadium-grey dark:border-slate-700 bg-boundary-white dark:bg-stadium-dark text-gray-800 dark:text-white focus:ring-2 ring-field-green outline-none transition-all placeholder:text-gray-400"
+              className="w-full pl-10 pr-12 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors placeholder:text-studio-subtle"
               value={newPassword2}
               onChange={(e) => setNewPassword2(e.target.value)}
             />
             <button
               type="button"
               onClick={() => setShowPass2(!showPass2)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-field-green transition-colors"
+              aria-label={showPass2 ? 'Hide confirmation password' : 'Show confirmation password'}
+              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md text-studio-subtle hover:text-studio-ink transition-colors cursor-pointer"
             >
-              {showPass2 ? <EyeOff size={18} /> : <Eye size={18} />}
+              {showPass2 ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
             </button>
           </div>
         </div>
@@ -197,11 +199,12 @@ function ResetPasswordConfirmForm() {
         <button
           type="submit"
           disabled={isLoading}
-          className="w-full py-3.5 bg-field-green hover:bg-field-green-light text-white font-bold rounded-xl transition-all transform active:scale-95 disabled:opacity-50 shadow-md flex items-center justify-center gap-2 cursor-pointer"
+          aria-busy={isLoading}
+          className="w-full py-3 bg-turf-lime hover:bg-turf-lime-hover text-turf-ink text-sm font-extrabold rounded-xl transition-colors disabled:opacity-45 flex items-center justify-center gap-2 cursor-pointer"
         >
           {isLoading ? (
             <>
-              <Loader2 size={18} className="animate-spin" />
+              <Loader2 size={17} className="animate-spin" aria-hidden="true" />
               <span>Updating Password...</span>
             </>
           ) : (
@@ -210,12 +213,12 @@ function ResetPasswordConfirmForm() {
         </button>
       </form>
 
-      <div className="mt-8 text-center pt-6 border-t border-stadium-grey dark:border-slate-700">
+      <div className="mt-7 text-center pt-5 border-t border-studio-border">
         <Link
           href="/login"
-          className="inline-flex items-center gap-2 text-sm font-bold text-gray-600 dark:text-gray-400 hover:text-field-green dark:hover:text-field-green-light transition-colors"
+          className="inline-flex items-center gap-1.5 text-xs font-bold text-studio-secondary hover:text-studio-ink transition-colors"
         >
-          <ArrowLeft size={16} /> Back to Sign In
+          <ArrowLeft size={15} aria-hidden="true" /> Back to Sign In
         </Link>
       </div>
     </>
@@ -224,13 +227,13 @@ function ResetPasswordConfirmForm() {
 
 export default function ResetPasswordConfirmPage() {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-pitch-cream dark:bg-stadium-dark px-4 py-12">
-      <div className="max-w-md w-full bg-boundary-white dark:bg-stadium-surface rounded-3xl shadow-xl p-8 border border-stadium-grey dark:border-slate-700">
+    <div className="min-h-screen flex items-center justify-center bg-studio-ground px-4 py-12">
+      <div className="max-w-md w-full bg-studio-surface rounded-2xl shadow-xl p-8 border border-studio-border">
         <Suspense
           fallback={
             <div className="py-12 flex flex-col items-center justify-center space-y-4">
-              <Loader2 className="animate-spin text-field-green" size={32} />
-              <p className="text-sm text-gray-500">Loading password reset...</p>
+              <Loader2 className="animate-spin text-turf-text" size={28} />
+              <p className="text-sm text-studio-secondary">Loading password reset...</p>
             </div>
           }
         >

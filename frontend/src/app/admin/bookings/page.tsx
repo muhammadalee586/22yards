@@ -2,143 +2,191 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuthStore } from '@/store/useAuthStore';
-import { useRouter } from 'next/navigation';
-import Link from 'next/link';
-import apiClient from '@/lib/apiClient';
+import { useUndoStore } from '@/store/useUndoStore';
+import apiClient, { extractApiError, fetchAllPages } from '@/lib/apiClient';
 import {
   Calendar,
   Clock,
-  ArrowLeft,
   CheckCircle2,
   XCircle,
   Phone,
   Search,
-  Filter,
-  User,
-  Building2
+  Building2,
 } from 'lucide-react';
-import { formatPKR, formatTime12h } from '@/lib/format';
+import { formatPKR, formatSlotRange } from '@/lib/format';
 import { toast } from '@/store/useToastStore';
-import { Booking } from '@/types';
+import { Booking, Court } from '@/types';
+import RequireAuth from '@/components/auth/RequireAuth';
+import AdminPortalNav from '@/components/admin/AdminPortalNav';
+import { EmptyState, InlineErrorState, SkeletonBlock } from '@/components/ui/StatePrimitives';
 
-export default function AdminBookingsPage() {
+function isBookingFutureOrActive(booking: Booking): boolean {
+  const start = new Date(`${booking.date}T${booking.start_time}`);
+  if (Number.isNaN(start.getTime())) return true;
+  return start.getTime() > Date.now();
+}
+
+function AdminBookingsContent() {
   const { user } = useAuthStore();
-  const router = useRouter();
+  const scheduleUndo = useUndoStore((state) => state.scheduleUndo);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
+  const [retryKey, setRetryKey] = useState(0);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'CONFIRMED' | 'COMPLETED' | 'CANCELLED'>('ALL');
   const [search, setSearch] = useState('');
   const [actionLoading, setActionLoading] = useState<number | null>(null);
+  const [pendingCancelIds, setPendingCancelIds] = useState<number[]>([]);
 
   useEffect(() => {
-    if (!user || (user.role !== 'OWNER' && user.role !== 'ADMIN')) {
-      router.push('/dashboard');
-      return;
-    }
-    fetchBookings();
-  }, [user, router]);
+    if (!user) return;
+    let ignore = false;
 
-  const fetchBookings = async () => {
-    try {
-      setLoading(true);
-      const res = await apiClient.get('/bookings/');
-      const data: Booking[] = res.data.results || res.data || [];
-      setBookings(data);
-    } catch (err) {
-      console.error('Failed to fetch bookings:', err);
-      toast.error('Failed to load bookings');
-    } finally {
-      setLoading(false);
-    }
-  };
+    const loadBookings = async () => {
+      try {
+        setLoading(true);
+        setFetchError('');
+        const [allCourts, allBookings] = await Promise.all([
+          fetchAllPages<Court>('/courts/'),
+          fetchAllPages<Booking>('/bookings/'),
+        ]);
+        if (ignore) return;
+
+        if (user.role === 'ADMIN') {
+          setBookings(allBookings);
+        } else {
+          const myCourtIds = new Set(
+            allCourts
+              .filter((c) => c.owner === user.id || c.owner_name === user.username)
+              .map((c) => c.id)
+          );
+          setBookings(
+            allBookings.filter(
+              (b) =>
+                myCourtIds.has(b.court) ||
+                (b.court_details ? myCourtIds.has(b.court_details.id) : false)
+            )
+          );
+        }
+      } catch (err) {
+        if (!ignore) {
+          console.error('Failed to fetch bookings:', err);
+          setFetchError('Failed to load bookings.');
+          toast.error('Failed to load bookings.');
+        }
+      } finally {
+        if (!ignore) {
+          setLoading(false);
+        }
+      }
+    };
+
+    loadBookings();
+
+    return () => {
+      ignore = true;
+    };
+  }, [user, retryKey]);
 
   const handleComplete = async (bookingId: number) => {
     try {
       setActionLoading(bookingId);
       await apiClient.post(`/bookings/${bookingId}/complete/`);
-      toast.success('Booking marked as COMPLETED! 🏏');
-      setBookings(prev =>
-        prev.map(b => (b.id === bookingId ? { ...b, status: 'COMPLETED' } : b))
+      toast.success('Booking marked as COMPLETED.');
+      setBookings((prev) =>
+        prev.map((b) => (b.id === bookingId ? { ...b, status: 'COMPLETED' } : b))
       );
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to complete booking');
+    } catch (err: unknown) {
+      toast.error(extractApiError(err, 'Failed to complete booking'));
     } finally {
       setActionLoading(null);
     }
   };
 
-  const handleCancel = async (bookingId: number) => {
-    if (!window.confirm('Are you sure you want to cancel this booking?')) return;
-    try {
-      setActionLoading(bookingId);
-      await apiClient.post(`/bookings/${bookingId}/cancel/`);
-      toast.success('Booking cancelled successfully.');
-      setBookings(prev =>
-        prev.map(b => (b.id === bookingId ? { ...b, status: 'CANCELLED' } : b))
-      );
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to cancel booking');
-    } finally {
-      setActionLoading(null);
-    }
+  const handleCancelWithUndo = (booking: Booking) => {
+    setPendingCancelIds((prev) =>
+      prev.includes(booking.id) ? prev : [...prev, booking.id]
+    );
+
+    scheduleUndo({
+      message: `Cancelled booking #${booking.id}`,
+      detail: `${booking.court_details?.name || `Court #${booking.court}`} · ${formatSlotRange(booking.start_time, booking.end_time)}`,
+      durationMs: 6000,
+      onUndo: () => {
+        setPendingCancelIds((prev) => prev.filter((id) => id !== booking.id));
+      },
+      onCommit: async () => {
+        try {
+          await apiClient.post(`/bookings/${booking.id}/cancel/`);
+          setBookings((prev) =>
+            prev.map((b) => (b.id === booking.id ? { ...b, status: 'CANCELLED' } : b))
+          );
+          toast.success('Booking cancelled.');
+        } catch (err: unknown) {
+          toast.error(extractApiError(err, 'Failed to cancel booking'));
+        } finally {
+          setPendingCancelIds((prev) => prev.filter((id) => id !== booking.id));
+        }
+      },
+    });
   };
 
-  const filteredBookings = bookings.filter(b => {
+  const filteredBookings = bookings.filter((b) => {
     const matchesStatus = statusFilter === 'ALL' || b.status === statusFilter;
     const courtName = b.court_details?.name?.toLowerCase() || '';
-    const contact = (b as any).contact_number?.toLowerCase() || '';
-    const matchesSearch = !search || courtName.includes(search.toLowerCase()) || contact.includes(search.toLowerCase());
+    const contact = b.contact_number?.toLowerCase() || '';
+    const matchesSearch =
+      !search ||
+      courtName.includes(search.toLowerCase()) ||
+      contact.includes(search.toLowerCase());
     return matchesStatus && matchesSearch;
   });
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-pitch-cream dark:bg-stadium-dark p-8 animate-pulse">
+      <div className="min-h-screen bg-studio-ground p-6 md:p-8">
         <div className="max-w-7xl mx-auto space-y-6">
-          <div className="h-8 w-48 bg-stadium-grey rounded-lg" />
-          <div className="h-64 bg-stadium-grey rounded-3xl" />
+          <SkeletonBlock className="h-14 rounded-2xl" />
+          <SkeletonBlock className="h-9 w-56" />
+          <SkeletonBlock className="h-16 rounded-2xl" />
+          <SkeletonBlock className="h-72 rounded-2xl" />
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-pitch-cream dark:bg-stadium-dark p-6 md:p-8">
-      <div className="max-w-7xl mx-auto space-y-8">
+    <div className="min-h-screen bg-studio-ground p-6 md:p-8">
+      <div className="max-w-7xl mx-auto space-y-6">
+        <AdminPortalNav currentPageLabel="Bookings" />
+
         {/* Header */}
-        <div>
-          <Link
-            href="/admin"
-            className="inline-flex items-center gap-2 text-field-green hover:underline mb-3 text-sm font-bold"
-          >
-            <ArrowLeft size={16} /> Back to Court Management
-          </Link>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h1 className="text-3xl md:text-4xl font-black text-stadium-dark dark:text-boundary-white">
-                Booking Management
-              </h1>
-              <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">
-                View player reservations, track attendance, and manage schedule
-              </p>
-            </div>
-            <div className="flex items-center gap-2 bg-boundary-white dark:bg-stadium-surface px-4 py-2 rounded-2xl border border-stadium-grey dark:border-slate-700 text-sm font-bold">
-              <Calendar size={18} className="text-field-green" />
-              <span>{bookings.length} Total Bookings</span>
-            </div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-3xl md:text-4xl font-black text-studio-ink tracking-tight">
+              Booking Management
+            </h1>
+            <p className="text-studio-secondary text-sm mt-1">
+              View player reservations, track attendance, and manage schedule
+            </p>
+          </div>
+          <div className="self-start sm:self-auto flex items-center gap-2 bg-studio-surface border border-studio-border px-4 py-2 rounded-xl text-sm font-bold tabular-nums shadow-sm">
+            <Calendar size={16} className="text-turf-text" aria-hidden="true" />
+            <span>{bookings.length} Total Bookings</span>
           </div>
         </div>
 
         {/* Filter Bar */}
-        <div className="bg-boundary-white dark:bg-stadium-surface p-4 rounded-3xl border border-stadium-grey dark:border-slate-700 flex flex-col md:flex-row gap-4 justify-between items-center shadow-sm">
+        <div className="bg-studio-surface border border-studio-border shadow-sm p-4 rounded-2xl flex flex-col md:flex-row gap-4 justify-between items-center">
           <div className="relative w-full md:w-80">
-            <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-studio-subtle" aria-hidden="true" />
             <input
               type="text"
+              aria-label="Search bookings by court or phone"
               placeholder="Search by court or phone..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-stadium-grey dark:border-slate-700 bg-white dark:bg-stadium-dark text-sm outline-none focus:ring-2 ring-field-green"
+              className="w-full pl-9 pr-4 py-2 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors"
             />
           </div>
 
@@ -146,11 +194,13 @@ export default function AdminBookingsPage() {
             {(['ALL', 'CONFIRMED', 'COMPLETED', 'CANCELLED'] as const).map((st) => (
               <button
                 key={st}
+                type="button"
+                aria-pressed={statusFilter === st}
                 onClick={() => setStatusFilter(st)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-colors border cursor-pointer ${
                   statusFilter === st
-                    ? 'bg-field-green text-white shadow-sm'
-                    : 'bg-stadium-grey dark:bg-slate-800 text-gray-600 dark:text-gray-400 hover:text-field-green'
+                    ? 'bg-turf-lime text-turf-ink border-turf-lime'
+                    : 'bg-studio-muted border-studio-border text-studio-secondary hover:text-studio-ink hover:border-studio-border-strong'
                 }`}
               >
                 {st === 'ALL' ? 'All' : st}
@@ -159,106 +209,143 @@ export default function AdminBookingsPage() {
           </div>
         </div>
 
-        {/* Bookings Table / List */}
-        <div className="bg-boundary-white dark:bg-stadium-surface rounded-3xl border border-stadium-grey dark:border-slate-700 overflow-hidden shadow-sm">
-          {filteredBookings.length === 0 ? (
-            <div className="text-center py-16 px-4">
-              <Calendar size={48} className="mx-auto text-gray-300 dark:text-gray-600 mb-3" />
-              <h3 className="text-lg font-bold text-gray-700 dark:text-gray-300">No bookings match this filter</h3>
-              <p className="text-xs text-gray-500 mt-1">Try resetting your search or filter</p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-stadium-grey dark:border-slate-700 text-xs uppercase tracking-wider text-gray-500 dark:text-gray-400 bg-stadium-grey/30 dark:bg-slate-800/40">
-                    <th className="p-4">Booking ID</th>
-                    <th className="p-4">Court</th>
-                    <th className="p-4">Date & Time</th>
-                    <th className="p-4">Customer Contact</th>
-                    <th className="p-4">Total Price</th>
-                    <th className="p-4">Status</th>
-                    <th className="p-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-stadium-grey dark:divide-slate-700 text-sm">
-                  {filteredBookings.map((b) => (
-                    <tr key={b.id} className="hover:bg-stadium-grey/20 dark:hover:bg-slate-800/30 transition-colors">
-                      <td className="p-4 font-black text-gray-800 dark:text-gray-200">
-                        #{b.id}
-                      </td>
-                      <td className="p-4 font-bold text-stadium-dark dark:text-boundary-white">
-                        <div className="flex items-center gap-2">
-                          <Building2 size={16} className="text-field-green flex-shrink-0" />
-                          <span>{b.court_details?.name || `Court #${b.court}`}</span>
-                        </div>
-                      </td>
-                      <td className="p-4">
-                        <div className="font-semibold text-gray-800 dark:text-gray-200">{b.date}</div>
-                        <div className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1 mt-0.5">
-                          <Clock size={12} />
-                          <span>{formatTime12h(b.start_time)} – {formatTime12h(b.end_time)}</span>
-                        </div>
-                      </td>
-                      <td className="p-4 text-gray-700 dark:text-gray-300">
-                        <div className="flex items-center gap-1.5 font-medium">
-                          <Phone size={14} className="text-gray-400 flex-shrink-0" />
-                          <span>{(b as any).contact_number || 'Not provided'}</span>
-                        </div>
-                      </td>
-                      <td className="p-4 font-black text-field-green dark:text-field-green-light">
-                        {formatPKR(b.total_price)}
-                      </td>
-                      <td className="p-4">
-                        <span
-                          className={`px-3 py-1 rounded-full text-xs font-black inline-block ${
-                            b.status === 'CONFIRMED'
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                              : b.status === 'COMPLETED'
-                              ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
-                              : 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+        {fetchError ? (
+          <InlineErrorState
+            title="Unable to load bookings"
+            message={fetchError}
+            onRetry={() => setRetryKey((k) => k + 1)}
+          />
+        ) : (
+          <div className="bg-studio-surface border border-studio-border shadow-sm rounded-2xl overflow-hidden">
+            {filteredBookings.length === 0 ? (
+              <EmptyState
+                icon={<Calendar size={22} aria-hidden="true" />}
+                title="No bookings match this filter"
+                description="Try clearing your search input or switching back to all booking statuses."
+                actionLabel="Reset Filters"
+                onAction={() => {
+                  setStatusFilter('ALL');
+                  setSearch('');
+                }}
+                className="border-none bg-transparent"
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-studio-border text-xs uppercase tracking-wider text-studio-subtle bg-studio-muted/35">
+                      <th className="p-4 font-bold">Booking ID</th>
+                      <th className="p-4 font-bold">Court</th>
+                      <th className="p-4 font-bold">Date & Time</th>
+                      <th className="p-4 font-bold">Customer Contact</th>
+                      <th className="p-4 font-bold">Total Price</th>
+                      <th className="p-4 font-bold">Status</th>
+                      <th className="p-4 text-right font-bold">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-studio-border/80 text-sm">
+                    {filteredBookings.map((b) => {
+                      const isPendingCancel = pendingCancelIds.includes(b.id);
+                      const displayStatus = isPendingCancel ? 'CANCELLING' : b.status;
+                      const canCancel = b.status === 'CONFIRMED' && isBookingFutureOrActive(b);
+
+                      return (
+                        <tr
+                          key={b.id}
+                          className={`transition-colors ${
+                            isPendingCancel ? 'opacity-60 bg-studio-muted/20' : 'hover:bg-studio-muted/35'
                           }`}
                         >
-                          {b.status}
-                        </span>
-                      </td>
-                      <td className="p-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          {b.status === 'CONFIRMED' && (
-                            <>
-                              <button
-                                disabled={actionLoading === b.id}
-                                onClick={() => handleComplete(b.id)}
-                                title="Mark as Completed"
-                                className="px-3 py-1.5 rounded-xl bg-field-green hover:bg-field-green-light text-white text-xs font-bold transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                              >
-                                <CheckCircle2 size={14} />
-                                <span>Complete</span>
-                              </button>
-                              <button
-                                disabled={actionLoading === b.id}
-                                onClick={() => handleCancel(b.id)}
-                                title="Cancel Booking"
-                                className="px-3 py-1.5 rounded-xl bg-red-100 hover:bg-red-200 text-red-700 dark:bg-red-950/50 dark:hover:bg-red-900/60 text-xs font-bold transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                              >
-                                <XCircle size={14} />
-                                <span>Cancel</span>
-                              </button>
-                            </>
-                          )}
-                          {b.status !== 'CONFIRMED' && (
-                            <span className="text-xs text-gray-400 font-semibold italic">No action</span>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+                          <td className="p-4 font-extrabold text-studio-ink tabular-nums">
+                            #{b.id}
+                          </td>
+                          <td className="p-4 font-bold text-studio-ink">
+                            <div className="flex items-center gap-2">
+                              <Building2 size={15} className="text-turf-text flex-shrink-0" aria-hidden="true" />
+                              <span>{b.court_details?.name || `Court #${b.court}`}</span>
+                            </div>
+                          </td>
+                          <td className="p-4 tabular-nums">
+                            <div className="font-semibold text-studio-ink">{b.date}</div>
+                            <div className="text-xs text-studio-secondary flex items-center gap-1 mt-0.5">
+                              <Clock size={12} aria-hidden="true" />
+                              <span>{formatSlotRange(b.start_time, b.end_time)}</span>
+                            </div>
+                          </td>
+                          <td className="p-4 text-studio-secondary tabular-nums">
+                            <div className="flex items-center gap-1.5 font-medium">
+                              <Phone size={13} className="text-studio-subtle flex-shrink-0" aria-hidden="true" />
+                              <span>{b.contact_number || 'Not provided'}</span>
+                            </div>
+                          </td>
+                          <td className="p-4 font-extrabold text-studio-ink tabular-nums">
+                            {formatPKR(b.total_price)}
+                          </td>
+                          <td className="p-4">
+                            <span
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider border inline-block ${
+                                displayStatus === 'CONFIRMED'
+                                  ? 'bg-turf-lime/15 text-turf-text border-turf-lime/35'
+                                  : displayStatus === 'COMPLETED'
+                                  ? 'bg-studio-muted text-studio-ink border-studio-border'
+                                  : 'bg-studio-danger/10 text-studio-danger border-studio-danger/30'
+                              }`}
+                            >
+                              {displayStatus}
+                            </span>
+                          </td>
+                          <td className="p-4 text-right">
+                            <div className="flex items-center justify-end gap-2">
+                              {b.status === 'CONFIRMED' && !isPendingCancel ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={actionLoading === b.id}
+                                    onClick={() => handleComplete(b.id)}
+                                    title="Mark as Completed"
+                                    className="px-3 py-1.5 rounded-lg bg-turf-lime hover:bg-turf-lime-hover text-turf-ink text-xs font-extrabold transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                                  >
+                                    <CheckCircle2 size={13} aria-hidden="true" />
+                                    <span>Complete</span>
+                                  </button>
+                                  {canCancel && (
+                                    <button
+                                      type="button"
+                                      disabled={actionLoading === b.id}
+                                      onClick={() => handleCancelWithUndo(b)}
+                                      title="Cancel Booking"
+                                      className="px-3 py-1.5 rounded-lg bg-studio-muted hover:bg-studio-danger/10 text-studio-secondary hover:text-studio-danger border border-studio-border hover:border-studio-danger/30 text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                                    >
+                                      <XCircle size={13} aria-hidden="true" />
+                                      <span>Cancel</span>
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="text-xs text-studio-subtle font-medium">
+                                  {isPendingCancel ? 'Pending undo' : 'No action'}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
+  );
+}
+
+export default function AdminBookingsPage() {
+  return (
+    <RequireAuth allowedRoles={['OWNER', 'ADMIN']}>
+      <AdminBookingsContent />
+    </RequireAuth>
   );
 }

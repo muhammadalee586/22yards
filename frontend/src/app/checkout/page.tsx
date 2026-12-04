@@ -1,62 +1,103 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
-import { useParams, useRouter } from 'next/navigation';
-import { 
-  ShoppingBag, 
-  ArrowLeft, 
-  CreditCard, 
-  CheckCircle2, 
-  AlertCircle, 
-  Loader2 
+import React, { useMemo, useState, useSyncExternalStore } from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  ShoppingBag,
+  ArrowLeft,
+  CreditCard,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
-import apiClient from '@/lib/apiClient';
+import apiClient, { extractApiError } from '@/lib/apiClient';
 import { useCartStore } from '@/store/useCartStore';
 import { useAuthStore } from '@/store/useAuthStore';
 import { toast } from '@/store/useToastStore';
 import { formatPKR } from '@/lib/format';
 import Link from 'next/link';
+import { EmptyState, SkeletonBlock } from '@/components/ui/StatePrimitives';
+
+const CHECKOUT_DRAFT_KEY = 'pending-checkout-draft';
+const emptySubscribe = () => () => {};
 
 export default function CheckoutPage() {
   const router = useRouter();
-  const { user } = useAuthStore();
-  const { items, getTotalPrice, clearCart } = useCartStore();
-  const [step, setStep] = useState<'details' | 'payment' | 'success'>('details');
+  const { user, hasHydrated: authHydrated } = useAuthStore();
+  const {
+    items,
+    hasHydrated: cartHydrated,
+    getTotalPrice,
+    clearCart,
+  } = useCartStore();
+  const [step, setStep] = useState<'details' | 'success'>('details');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [phoneOverride, setPhoneOverride] = useState<string | null>(null);
+  const [addressOverride, setAddressOverride] = useState<string | null>(null);
 
-  const handleOrderCreation = async (orderDetails: any) => {
+  const rawDraft = useSyncExternalStore(
+    emptySubscribe,
+    () => sessionStorage.getItem(CHECKOUT_DRAFT_KEY),
+    () => null
+  );
+
+  const draft = useMemo(() => {
+    if (!rawDraft) return null;
+    try {
+      return JSON.parse(rawDraft) as { phone?: string; address?: string };
+    } catch {
+      return null;
+    }
+  }, [rawDraft]);
+
+  const phone = phoneOverride ?? draft?.phone ?? (authHydrated ? user?.phone_number : '') ?? '';
+  const address = addressOverride ?? draft?.address ?? '';
+
+  const saveDraftAndGoToLogin = () => {
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.setItem(
+          CHECKOUT_DRAFT_KEY,
+          JSON.stringify({ phone: phone.trim(), address: address.trim() })
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    toast.info('Sign in to place your order — your cart & details are saved.');
+    router.push('/login?next=/checkout');
+  };
+
+  const handleOrderCreation = async (e: React.FormEvent) => {
+    e.preventDefault();
+
     if (!user) {
-      toast.info('Please sign in to complete your checkout.');
-      router.push('/login?next=/checkout');
+      saveDraftAndGoToLogin();
       return;
     }
 
     setLoading(true);
     setError('');
     try {
-      // Map cart items to backend OrderCreateSerializer format: { product_id: id, quantity: num }
-      const orderItems = items.map(item => ({
+      const orderItems = items.map((item) => ({
         product_id: item.product.id,
-        quantity: item.quantity
+        quantity: item.quantity,
       }));
 
       await apiClient.post('/orders/', {
         items: orderItems,
-        shipping_address: `${orderDetails.address} | Phone: ${orderDetails.phone}`,
+        shipping_address: `${address.trim()} | Phone: ${phone.trim()}`,
       });
 
       clearCart();
-      toast.success('Your gear order has been placed! 🏏');
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(CHECKOUT_DRAFT_KEY);
+      }
+      toast.success('Your gear order has been placed.');
       setStep('success');
     } catch (err: unknown) {
-      const error = err as { response?: { data?: { detail?: string; shipping_address?: string[]; items?: string[] } } };
-      const errData = error.response?.data;
-      const errorMsg = errData?.detail || 
-                       (errData?.shipping_address && errData.shipping_address[0]) ||
-                       (errData?.items && (Array.isArray(errData.items) ? errData.items[0] : JSON.stringify(errData.items))) ||
-                       'Order creation failed. Please try again.';
-      const msg = typeof errorMsg === 'string' ? errorMsg : 'Order creation failed.';
+      const msg = extractApiError(err, 'Order creation failed. Please try again.');
       setError(msg);
       toast.error(msg);
     } finally {
@@ -64,39 +105,34 @@ export default function CheckoutPage() {
     }
   };
 
-  if (items.length === 0) {
+  if (!cartHydrated || !authHydrated) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center p-4 text-center space-y-6 bg-pitch-cream dark:bg-stadium-dark">
-        <div className="p-6 bg-white dark:bg-stadium-surface rounded-full shadow-sm">
-          <ShoppingBag size={64} className="text-gray-300" />
+      <div className="min-h-screen bg-studio-ground py-10 px-4">
+        <div className="max-w-4xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-8">
+          <SkeletonBlock className="lg:col-span-2 h-80 rounded-2xl" />
+          <SkeletonBlock className="h-64 rounded-2xl" />
         </div>
-        <div>
-          <h1 className="text-3xl font-black text-stadium-dark dark:text-boundary-white mb-2">Your cart is empty</h1>
-          <p className="text-gray-500 dark:text-gray-400 max-w-md">You need to add some gear to your cart before you can proceed to checkout.</p>
-        </div>
-        <Link 
-          href="/shop" 
-          className="px-8 py-4 bg-field-green text-white font-black rounded-2xl hover:bg-field-green-light transition-all"
-        >
-          Go to Shop
-        </Link>
       </div>
     );
   }
 
   if (step === 'success') {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center p-4 text-center space-y-6 bg-pitch-cream dark:bg-stadium-dark">
-        <div className="p-6 bg-green-100 text-green-600 rounded-full animate-bounce">
-          <CheckCircle2 size={80} />
+      <div className="min-h-screen flex flex-col items-center justify-center p-4 text-center space-y-6 bg-studio-ground">
+        <div className="p-5 bg-studio-surface border border-studio-border shadow-sm text-turf-text rounded-2xl">
+          <CheckCircle2 size={52} aria-hidden="true" />
         </div>
         <div>
-          <h1 className="text-4xl font-black text-stadium-dark dark:text-boundary-white mb-2">Order Placed!</h1>
-          <p className="text-gray-500 dark:text-gray-400 max-w-md">Your gear is on its way. We'll notify you once it's dispatched.</p>
+          <h1 className="text-3xl sm:text-4xl font-black text-studio-ink tracking-tight mb-2">
+            Order Placed
+          </h1>
+          <p className="text-sm text-studio-secondary max-w-md">
+            Your gear is confirmed and being prepared for dispatch.
+          </p>
         </div>
-        <Link 
-          href="/dashboard" 
-          className="px-8 py-4 bg-field-green text-white font-black rounded-2xl hover:bg-field-green-light transition-all"
+        <Link
+          href="/dashboard"
+          className="px-7 py-3.5 bg-turf-lime hover:bg-turf-lime-hover text-turf-ink text-sm font-extrabold rounded-xl transition-colors"
         >
           Back to Dashboard
         </Link>
@@ -104,81 +140,109 @@ export default function CheckoutPage() {
     );
   }
 
+  if (items.length === 0) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-studio-ground">
+        <div className="max-w-md w-full">
+          <EmptyState
+            icon={<ShoppingBag size={26} aria-hidden="true" />}
+            title="Your cart is empty"
+            description="Add cricket bats, balls, or protective gear before proceeding to checkout."
+            actionLabel="Go to Shop"
+            actionHref="/shop"
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-pitch-cream dark:bg-stadium-dark py-12 px-4">
+    <div className="min-h-screen bg-studio-ground py-10 px-4">
       <div className="max-w-4xl mx-auto">
-        <Link 
-          href="/shop" 
-          className="flex items-center gap-2 text-gray-500 hover:text-field-green mb-8 transition-colors font-bold"
+        <Link
+          href="/shop"
+          className="inline-flex items-center gap-1.5 text-sm text-studio-secondary hover:text-studio-ink mb-6 transition-colors font-semibold"
         >
-          <ArrowLeft size={20} /> Back to Shop
+          <ArrowLeft size={16} aria-hidden="true" />
+          <span>Back to Shop</span>
         </Link>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           {/* Checkout Form */}
           <div className="lg:col-span-2 space-y-6">
-            <div className="bg-boundary-white dark:bg-stadium-surface p-8 rounded-3xl shadow-sm border border-stadium-grey dark:border-slate-700">
-              <h2 className="text-2xl font-black text-stadium-dark dark:text-boundary-white mb-6 flex items-center gap-2">
-                <CreditCard size={24} className="text-field-green" /> Delivery Details
-              </h2>
-              
+            <div className="bg-studio-surface border border-studio-border shadow-sm p-6 sm:p-8 rounded-2xl">
+              <h1 className="text-2xl font-extrabold text-studio-ink mb-6 flex items-center gap-2.5 tracking-tight">
+                <CreditCard size={22} className="text-turf-text" aria-hidden="true" />
+                <span>Delivery Details</span>
+              </h1>
+
               {!user && (
-                <div className="mb-6 p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex items-center justify-between gap-4">
+                <div className="mb-6 p-4 rounded-xl bg-studio-muted border border-studio-border flex items-center justify-between gap-4">
                   <div>
-                    <p className="text-sm font-bold text-amber-900 dark:text-amber-200">Already have an account?</p>
-                    <p className="text-xs text-amber-700 dark:text-amber-300">Sign in to save this order to your account dashboard.</p>
+                    <p className="text-sm font-bold text-studio-ink">Sign in required to place order</p>
+                    <p className="text-xs text-studio-secondary">Your cart and delivery details stay saved across sign-in.</p>
                   </div>
-                  <Link
-                    href="/login?next=/checkout"
-                    className="px-4 py-2 bg-field-green text-white rounded-xl text-xs font-bold hover:bg-field-green-light transition-all flex-shrink-0"
+                  <button
+                    type="button"
+                    onClick={saveDraftAndGoToLogin}
+                    className="px-4 py-2 bg-turf-lime hover:bg-turf-lime-hover text-turf-ink rounded-xl text-xs font-extrabold transition-colors flex-shrink-0 cursor-pointer"
                   >
                     Sign In
-                  </Link>
+                  </button>
                 </div>
               )}
 
-              <form onSubmit={(e) => {
-                e.preventDefault();
-                const formData = new FormData(e.currentTarget);
-                handleOrderCreation({
-                  address: formData.get('address'),
-                  phone: formData.get('phone'),
-                });
-              }} className="space-y-6">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <div className="space-y-2">
-                    <label className="block text-sm font-bold text-gray-700 dark:text-gray-300">Phone Number</label>
-                    <input 
-                      name="phone" 
-                      required 
-                      defaultValue={user?.phone_number || ''}
-                      className="w-full px-4 py-3 rounded-xl border border-stadium-grey dark:border-slate-700 bg-white dark:bg-stadium-dark text-gray-800 dark:text-white focus:ring-2 ring-field-green outline-none"
-                      placeholder="03xx-xxxxxxx"
-                    />
-                  </div>
+              <form onSubmit={handleOrderCreation} className="space-y-5">
+                <div className="space-y-2">
+                  <label htmlFor="checkout-phone" className="block text-sm font-bold text-studio-ink">
+                    Phone Number
+                  </label>
+                  <input
+                    id="checkout-phone"
+                    name="phone"
+                    required={Boolean(user)}
+                    value={phone}
+                    onChange={(e) => setPhoneOverride(e.target.value)}
+                    className="w-full px-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink tabular-nums placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors"
+                    placeholder="03xx-xxxxxxx"
+                  />
                 </div>
                 <div className="space-y-2">
-                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-300">Delivery Address</label>
-                  <textarea 
-                    name="address" 
-                    required 
+                  <label htmlFor="checkout-address" className="block text-sm font-bold text-studio-ink">
+                    Delivery Address
+                  </label>
+                  <textarea
+                    id="checkout-address"
+                    name="address"
+                    required={Boolean(user)}
                     rows={3}
-                    className="w-full px-4 py-3 rounded-xl border border-stadium-grey dark:border-slate-700 bg-white dark:bg-stadium-dark text-gray-800 dark:text-white focus:ring-2 ring-field-green outline-none"
+                    value={address}
+                    onChange={(e) => setAddressOverride(e.target.value)}
+                    className="w-full px-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors"
                     placeholder="House #, Street, Area, City"
                   />
                 </div>
-                
+
                 {error && (
-                  <div className="flex items-center gap-2 p-4 bg-red-50 text-red-600 rounded-xl text-sm font-medium border border-red-100">
-                    <AlertCircle size={18} /> {error}
+                  <div role="alert" className="flex items-center gap-2 p-3.5 bg-studio-danger/10 text-studio-danger rounded-xl text-xs font-semibold border border-studio-danger/30">
+                    <AlertCircle size={16} aria-hidden="true" />
+                    <span>{error}</span>
                   </div>
                 )}
 
-                <button 
+                <button
+                  type="submit"
                   disabled={loading}
-                  className="w-full py-4 bg-field-green text-white font-black rounded-2xl hover:bg-field-green-light transition-all shadow-lg flex items-center justify-center gap-2 disabled:opacity-50"
+                  aria-busy={loading}
+                  className="w-full py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-sm font-extrabold rounded-xl transition-colors flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer tabular-nums"
                 >
-                  {loading ? <Loader2 className="animate-spin" size={20} /> : 'Confirm Order'}
+                  {loading ? (
+                    <Loader2 className="animate-spin" size={18} aria-hidden="true" />
+                  ) : user ? (
+                    `Confirm Order · ${formatPKR(getTotalPrice())}`
+                  ) : (
+                    `Sign In to Place Order · ${formatPKR(getTotalPrice())}`
+                  )}
                 </button>
               </form>
             </div>
@@ -186,24 +250,34 @@ export default function CheckoutPage() {
 
           {/* Order Summary */}
           <div className="space-y-6">
-            <div className="bg-boundary-white dark:bg-stadium-surface p-6 rounded-3xl shadow-sm border border-stadium-grey dark:border-slate-700">
-              <h3 className="text-xl font-black text-stadium-dark dark:text-boundary-white mb-6">Order Summary</h3>
-              <div className="space-y-4 mb-6">
+            <div className="bg-studio-surface border border-studio-border shadow-sm p-6 rounded-2xl">
+              <h2 className="text-lg font-extrabold text-studio-ink mb-5 tracking-tight">
+                Order Summary
+              </h2>
+              <div className="space-y-3 mb-5">
                 {items.map((item) => (
-                  <div key={item.product.id} className="flex justify-between text-sm">
-                    <span className="text-gray-500 dark:text-gray-400 line-clamp-1">{item.product.name} x {item.quantity}</span>
-                    <span className="font-bold text-stadium-dark dark:text-boundary-white">{formatPKR((parseFloat(item.product.price) || 0) * item.quantity)}</span>
+                  <div key={item.product.id} className="flex justify-between gap-2 text-xs">
+                    <span className="text-studio-secondary line-clamp-1">
+                      {item.product.name} <span className="tabular-nums">× {item.quantity}</span>
+                    </span>
+                    <span className="font-bold text-studio-ink tabular-nums shrink-0">
+                      {formatPKR((parseFloat(item.product.price) || 0) * item.quantity)}
+                    </span>
                   </div>
                 ))}
               </div>
-              <div className="pt-4 border-t border-stadium-grey dark:border-slate-700 space-y-2">
-                <div className="flex justify-between text-sm text-gray-500 dark:text-gray-400">
+              <div className="pt-4 border-t border-studio-border space-y-2">
+                <div className="flex justify-between text-xs text-studio-secondary">
                   <span>Subtotal</span>
-                  <span>{formatPKR(getTotalPrice())}</span>
+                  <span className="tabular-nums font-medium">{formatPKR(getTotalPrice())}</span>
                 </div>
-                <div className="flex justify-between text-xl font-black text-stadium-dark dark:text-boundary-white pt-2">
+                <div className="flex justify-between text-xs text-studio-secondary">
+                  <span>Shipping</span>
+                  <span className="text-turf-text font-bold">Free</span>
+                </div>
+                <div className="flex justify-between text-lg font-extrabold text-studio-ink pt-2 border-t border-studio-border">
                   <span>Total</span>
-                  <span>{formatPKR(getTotalPrice())}</span>
+                  <span className="tabular-nums">{formatPKR(getTotalPrice())}</span>
                 </div>
               </div>
             </div>

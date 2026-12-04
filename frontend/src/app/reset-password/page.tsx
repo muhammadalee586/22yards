@@ -21,7 +21,7 @@ export default function ResetPasswordRequestPage() {
       setIsSubmitted(true);
     } catch (err: unknown) {
       const errorResponse = err as { response?: { data?: { detail?: string; email?: string[] } } };
-      const detail = errorResponse.response?.data?.detail || 
+      const detail = errorResponse.response?.data?.detail ||
                      (errorResponse.response?.data?.email && errorResponse.response.data.email[0]) ||
                      'Unable to send password reset email. Please try again.';
       setError(detail);
@@ -31,28 +31,26 @@ export default function ResetPasswordRequestPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-pitch-cream dark:bg-stadium-dark px-4 py-12">
-      <div className="max-w-md w-full bg-boundary-white dark:bg-stadium-surface rounded-3xl shadow-xl p-8 border border-stadium-grey dark:border-slate-700">
-        
+    <div className="min-h-screen flex items-center justify-center bg-studio-ground px-4 py-12">
+      <div className="max-w-md w-full bg-studio-surface rounded-2xl shadow-xl p-8 border border-studio-border">
         {isSubmitted ? (
           <div className="text-center py-4 space-y-6">
-            <div className="w-16 h-16 bg-green-100 dark:bg-green-950/40 text-field-green dark:text-field-green-light rounded-full flex items-center justify-center mx-auto shadow-sm">
-              <CheckCircle2 size={36} />
+            <div className="w-14 h-14 bg-turf-lime/15 border border-turf-lime/35 text-turf-text rounded-2xl flex items-center justify-center mx-auto">
+              <CheckCircle2 size={28} aria-hidden="true" />
             </div>
 
             <div>
-              <h2 className="text-2xl font-black text-stadium-dark dark:text-boundary-white mb-2">Check Your Email</h2>
-              <p className="text-sm text-gray-600 dark:text-gray-400 leading-relaxed">
-                If an account exists for <span className="font-semibold text-gray-800 dark:text-gray-200">{email}</span>, you will receive an email with instructions to reset your password.
+              <h2 className="text-2xl font-black text-studio-ink mb-2">Check Your Email</h2>
+              <p className="text-sm text-studio-secondary leading-relaxed">
+                If an account exists for <span className="font-semibold text-studio-ink">{email}</span>, you will receive an email with instructions to reset your password.
               </p>
             </div>
 
-            <div className="p-4 bg-stadium-grey/60 dark:bg-slate-800/60 rounded-2xl text-xs text-gray-500 dark:text-gray-400 text-left">
-              <p className="font-bold text-gray-700 dark:text-gray-300 mb-1">Didn't receive an email?</p>
+            <div className="p-4 bg-studio-muted rounded-xl border border-studio-border text-xs text-studio-secondary text-left">
+              <p className="font-bold text-studio-ink mb-1">Didn&apos;t receive an email?</p>
               <ul className="list-disc list-inside space-y-1">
                 <li>Check your spam or junk folder</li>
                 <li>Make sure you entered the correct email address</li>
-                <li>In development mode, check your server console log</li>
               </ul>
             </div>
 
@@ -63,49 +61,50 @@ export default function ResetPasswordRequestPage() {
                   setIsSubmitted(false);
                   setEmail('');
                 }}
-                className="w-full py-3 bg-stadium-grey dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white font-bold rounded-xl transition-all text-sm"
+                className="w-full py-2.5 bg-studio-muted hover:bg-studio-border text-studio-ink border border-studio-border font-bold rounded-xl transition-colors text-sm cursor-pointer"
               >
                 Try another email
               </button>
 
               <Link
                 href="/login"
-                className="inline-flex items-center justify-center gap-2 w-full text-sm font-bold text-field-green dark:text-field-green-light hover:underline"
+                className="inline-flex items-center justify-center gap-2 w-full text-sm font-bold text-turf-text hover:underline"
               >
-                <ArrowLeft size={16} /> Back to Sign In
+                <ArrowLeft size={15} aria-hidden="true" /> Back to Sign In
               </Link>
             </div>
           </div>
         ) : (
           <>
             <div className="text-center mb-8">
-              <h1 className="text-3xl font-black text-field-green dark:text-field-green-light mb-2">
+              <h1 className="text-3xl font-black text-studio-ink tracking-tight mb-2">
                 Forgot Password?
               </h1>
-              <p className="text-gray-500 dark:text-gray-400 text-sm">
-                Enter your registered email address and we'll send you a link to reset your password.
+              <p className="text-studio-secondary text-sm">
+                Enter your registered email address and we&apos;ll send you a reset link.
               </p>
             </div>
 
             {error && (
-              <div className="mb-6 p-4 bg-red-100 dark:bg-red-950/40 text-red-700 dark:text-red-300 rounded-xl text-sm font-medium border border-red-200 dark:border-red-900/50 flex items-start gap-2">
-                <AlertCircle size={18} className="flex-shrink-0 mt-0.5" />
+              <div role="alert" className="mb-6 p-3.5 bg-studio-danger/10 text-studio-danger rounded-xl text-xs font-semibold border border-studio-danger/30 flex items-start gap-2">
+                <AlertCircle size={16} className="flex-shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{error}</span>
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-6">
+            <form onSubmit={handleSubmit} className="space-y-5">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                <label htmlFor="reset-email" className="block text-sm font-semibold text-studio-ink mb-2">
                   Email Address
                 </label>
                 <div className="relative">
-                  <Mail className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 text-studio-subtle" size={17} aria-hidden="true" />
                   <input
+                    id="reset-email"
                     type="email"
                     required
                     placeholder="e.g. player@example.com"
-                    className="w-full pl-10 pr-4 py-3 rounded-xl border border-stadium-grey dark:border-slate-700 bg-boundary-white dark:bg-stadium-dark text-gray-800 dark:text-white focus:ring-2 ring-field-green outline-none transition-all placeholder:text-gray-400"
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink hover:border-studio-border-strong focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors placeholder:text-studio-subtle"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                   />
@@ -115,11 +114,12 @@ export default function ResetPasswordRequestPage() {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full py-3.5 bg-field-green hover:bg-field-green-light text-white font-bold rounded-xl transition-all transform active:scale-95 disabled:opacity-50 shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                aria-busy={isLoading}
+                className="w-full py-3 bg-turf-lime hover:bg-turf-lime-hover text-turf-ink text-sm font-extrabold rounded-xl transition-colors disabled:opacity-45 flex items-center justify-center gap-2 cursor-pointer"
               >
                 {isLoading ? (
                   <>
-                    <Loader2 size={18} className="animate-spin" />
+                    <Loader2 size={17} className="animate-spin" aria-hidden="true" />
                     <span>Sending Reset Link...</span>
                   </>
                 ) : (
@@ -128,17 +128,16 @@ export default function ResetPasswordRequestPage() {
               </button>
             </form>
 
-            <div className="mt-8 text-center pt-6 border-t border-stadium-grey dark:border-slate-700">
+            <div className="mt-7 text-center pt-5 border-t border-studio-border">
               <Link
                 href="/login"
-                className="inline-flex items-center gap-2 text-sm font-bold text-gray-600 dark:text-gray-400 hover:text-field-green dark:hover:text-field-green-light transition-colors"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-studio-secondary hover:text-studio-ink transition-colors"
               >
-                <ArrowLeft size={16} /> Remember your password? Sign In
+                <ArrowLeft size={15} aria-hidden="true" /> Remember your password? Sign In
               </Link>
             </div>
           </>
         )}
-
       </div>
     </div>
   );

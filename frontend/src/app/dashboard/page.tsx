@@ -3,8 +3,11 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '@/store/useAuthStore';
-import apiClient from '@/lib/apiClient';
-import { Booking, Order, OwnerStatsData } from '@/types';
+import { useUndoStore } from '@/store/useUndoStore';
+import apiClient, { extractApiError, fetchAllPages } from '@/lib/apiClient';
+import { Booking, Court, Order, OwnerStatsData } from '@/types';
+import { formatPKR, formatSlotRange } from '@/lib/format';
+import { toast } from '@/store/useToastStore';
 import {
   LayoutDashboard,
   CalendarDays,
@@ -12,12 +15,18 @@ import {
   ArrowRight,
   Zap,
   LogOut,
+  XCircle,
+  User as UserIcon,
+  Mail,
+  Phone,
+  Package,
 } from 'lucide-react';
 import Link from 'next/link';
-
+import RequireAuth from '@/components/auth/RequireAuth';
 import WeatherWidget from '@/components/dashboard/WeatherWidget';
 import UserStats from '@/components/dashboard/UserStats';
 import OwnerStats from '@/components/dashboard/OwnerStats';
+import { EmptyState, InlineErrorState, SkeletonBlock } from '@/components/ui/StatePrimitives';
 
 interface DashboardData {
   bookings: Booking[];
@@ -25,10 +34,21 @@ interface DashboardData {
   ownerStats?: OwnerStatsData;
 }
 
-export default function DashboardPage() {
+function isBookingFutureOrActive(booking: Booking): boolean {
+  const start = new Date(`${booking.date}T${booking.start_time}`);
+  if (Number.isNaN(start.getTime())) return true;
+  return start.getTime() > Date.now();
+}
+
+function DashboardContent() {
   const router = useRouter();
-  const { user, clearAuth } = useAuthStore();
+  const { user, refreshToken, clearAuth } = useAuthStore();
+  const scheduleUndo = useUndoStore((state) => state.scheduleUndo);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
+  const [retryKey, setRetryKey] = useState(0);
+  const [pendingCancelIds, setPendingCancelIds] = useState<number[]>([]);
+  const [activityView, setActivityView] = useState<'upcoming' | 'history' | 'orders'>('upcoming');
 
   const [userData, setUserData] = useState<DashboardData>({
     bookings: [],
@@ -37,251 +57,499 @@ export default function DashboardPage() {
 
   const handleLogout = async () => {
     try {
-      await apiClient.post('/auth/logout/').catch(() => {});
+      await apiClient
+        .post('/auth/logout/', refreshToken ? { refresh: refreshToken } : {})
+        .catch(() => {});
     } finally {
       clearAuth();
-      router.push('/login');
+      toast.info('Signed out successfully.');
+      router.push('/');
     }
   };
 
-  const [activityView, setActivityView] = useState<'upcoming' | 'history'>('upcoming');
-
   useEffect(() => {
+    if (!user) return;
+    let ignore = false;
+    const isElevated = user.role === 'OWNER' || user.role === 'ADMIN';
+
     const fetchDashboardData = async () => {
       try {
         setLoading(true);
-        const endpoints = [
-          `/bookings/?view=${activityView}`,
-          '/orders/',
-        ];
+        setFetchError('');
+        const bookingEndpoint =
+          activityView === 'orders' ? '/bookings/?view=upcoming' : `/bookings/?view=${activityView}`;
 
-        const responses = await Promise.all(
-          endpoints.map((endpoint) => apiClient.get(endpoint))
-        );
+        const [bookingsRes, ordersRes, allCourts, allBookings] = await Promise.all([
+          apiClient.get(bookingEndpoint),
+          apiClient.get('/orders/'),
+          isElevated ? fetchAllPages<Court>('/courts/') : Promise.resolve([] as Court[]),
+          isElevated ? fetchAllPages<Booking>('/bookings/') : Promise.resolve([] as Booking[]),
+        ]);
 
-        const bookings: Booking[] =
-          responses[0].data.results ?? responses[0].data;
-        const orders: Order[] =
-          responses[1].data.results ?? responses[1].data;
+        if (ignore) return;
+
+        const bookings: Booking[] = bookingsRes.data.results ?? bookingsRes.data;
+        const orders: Order[] = ordersRes.data.results ?? ordersRes.data;
 
         let ownerStats: OwnerStatsData | undefined;
+        if (isElevated) {
+          const scopedCourts =
+            user.role === 'ADMIN'
+              ? allCourts
+              : allCourts.filter((c) => c.owner === user.id || c.owner_name === user.username);
+          const scopedCourtIds = new Set(scopedCourts.map((c) => c.id));
+          const scopedBookings =
+            user.role === 'ADMIN'
+              ? allBookings
+              : allBookings.filter(
+                  (b) =>
+                    scopedCourtIds.has(b.court) ||
+                    (b.court_details ? scopedCourtIds.has(b.court_details.id) : false)
+                );
 
-        if (user?.role === 'OWNER' || user?.role === 'ADMIN') {
-          const bookingsRevenue = bookings.reduce(
-            (acc, b) => acc + (parseFloat(b.total_price) || 0),
+          const revenue = scopedBookings.reduce(
+            (acc, b) => (b.status !== 'CANCELLED' ? acc + (parseFloat(b.total_price) || 0) : acc),
             0
           );
-          const ordersRevenue = orders.reduce(
-            (acc, o) => acc + (parseFloat(o.total_amount) || 0),
-            0
-          );
-
           ownerStats = {
-            revenue: bookingsRevenue + ordersRevenue,
-            totalBookings: bookings.length,
-            pendingRequests: bookings.filter((b) => b.status === 'PENDING' || b.payment_status === 'PENDING').length,
+            revenue,
+            totalBookings: scopedBookings.length,
+            pendingRequests: scopedBookings.filter(
+              (b) => b.status === 'PENDING' || b.payment_status === 'PENDING'
+            ).length,
           };
         }
 
         setUserData({ bookings, orders, ownerStats });
       } catch (err) {
-        console.error('Dashboard fetch error:', err);
+        if (!ignore) {
+          console.error('Dashboard fetch error:', err);
+          setFetchError('Unable to load your bookings and order activity.');
+        }
       } finally {
-        setLoading(false);
+        if (!ignore) {
+          setLoading(false);
+        }
       }
     };
 
     fetchDashboardData();
-  }, [user, activityView]);
+    return () => {
+      ignore = true;
+    };
+  }, [user, activityView, retryKey]);
+
+  const handleCancelWithUndo = (booking: Booking) => {
+    setPendingCancelIds((prev) =>
+      prev.includes(booking.id) ? prev : [...prev, booking.id]
+    );
+
+    const courtTitle = booking.court_details?.name || 'Cricket Court';
+    const timeRange = formatSlotRange(booking.start_time, booking.end_time);
+
+    scheduleUndo({
+      message: `Cancelled ${courtTitle}`,
+      detail: `${booking.date} · ${timeRange}`,
+      durationMs: 6000,
+      onUndo: () => {
+        setPendingCancelIds((prev) => prev.filter((id) => id !== booking.id));
+      },
+      onCommit: async () => {
+        try {
+          await apiClient.post(`/bookings/${booking.id}/cancel/`);
+          setUserData((prev) => ({
+            ...prev,
+            bookings: prev.bookings.map((b) =>
+              b.id === booking.id ? { ...b, status: 'CANCELLED' } : b
+            ),
+          }));
+          toast.success('Booking cancelled.');
+        } catch (err: unknown) {
+          toast.error(extractApiError(err, 'Could not cancel booking.'));
+        } finally {
+          setPendingCancelIds((prev) => prev.filter((id) => id !== booking.id));
+        }
+      },
+    });
+  };
 
   if (loading) {
     return (
-      <div className="container mx-auto px-4 py-8 animate-pulse space-y-8">
-        <div className="h-10 w-64 bg-stadium-grey rounded-lg" />
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-1 space-y-6">
-            <div className="h-20 bg-stadium-grey rounded-2xl" />
-            <div className="h-40 bg-stadium-grey rounded-2xl" />
+      <div className="min-h-screen bg-studio-ground">
+        <div className="container mx-auto max-w-6xl px-4 py-8 space-y-8">
+          <div className="flex justify-between items-center">
+            <div className="space-y-2">
+              <SkeletonBlock className="h-9 w-64" />
+              <SkeletonBlock className="h-4 w-80" />
+            </div>
+            <SkeletonBlock className="h-10 w-28 rounded-xl" />
           </div>
-          <div className="lg:col-span-2 h-64 bg-stadium-grey rounded-2xl" />
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <div className="lg:col-span-1 space-y-6">
+              <SkeletonBlock className="h-20 rounded-2xl" />
+              <SkeletonBlock className="h-52 rounded-2xl" />
+            </div>
+            <div className="lg:col-span-2 space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <SkeletonBlock className="h-44 rounded-2xl" />
+                <SkeletonBlock className="h-44 rounded-2xl" />
+              </div>
+              <SkeletonBlock className="h-64 rounded-2xl" />
+            </div>
+          </div>
         </div>
       </div>
     );
   }
 
+  const isElevated = user?.role === 'OWNER' || user?.role === 'ADMIN';
+  const portalTitle = user?.role === 'ADMIN' ? 'Admin Portal' : 'Owner Portal';
+
   return (
-    <div className="container mx-auto px-4 py-8 min-h-screen bg-pitch-cream dark:bg-stadium-dark">
-      <header className="mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-4xl font-black text-stadium-dark dark:text-boundary-white">
-            Welcome back, {user?.username ?? 'Player'}!
-          </h1>
-          <p className="text-gray-600 dark:text-gray-400">
-            {user?.role === 'OWNER' || user?.role === 'ADMIN'
-              ? 'Manage your courts and gear shop from here.'
-              : 'Ready for your next match? Check your schedule.'}
-          </p>
-        </div>
-
-        <button
-          onClick={handleLogout}
-          className="self-start sm:self-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:hover:bg-red-900/50 text-ball-red dark:text-ball-red-dark font-bold text-sm transition-all border border-red-200 dark:border-red-900/50 cursor-pointer shadow-sm"
-        >
-          <LogOut size={18} />
-          <span>Log Out</span>
-        </button>
-      </header>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Left Column */}
-        <div className="lg:col-span-1 space-y-8">
-          <WeatherWidget />
-
-          <div className="bg-boundary-white dark:bg-stadium-surface p-6 rounded-3xl border border-stadium-grey dark:border-slate-700 shadow-sm">
-            <h3 className="text-lg font-black text-stadium-dark dark:text-boundary-white mb-6 flex items-center gap-2">
-              <Zap size={20} className="text-field-green" /> Quick Actions
-            </h3>
-            <div className="grid grid-cols-1 gap-3">
-              <Link
-                href="/courts"
-                className="flex items-center justify-between p-4 bg-stadium-grey dark:bg-slate-800 hover:bg-field-green hover:text-white transition-all rounded-2xl group"
-              >
-                <div className="flex items-center gap-3">
-                  <CalendarDays size={18} className="group-hover:text-white" />
-                  <span className="font-bold">Book a Court</span>
-                </div>
-                <ArrowRight
-                  size={16}
-                  className="opacity-0 group-hover:opacity-100 transition-opacity"
-                />
-              </Link>
-              <Link
-                href="/shop"
-                className="flex items-center justify-between p-4 bg-stadium-grey dark:bg-slate-800 hover:bg-orange-500 hover:text-white transition-all rounded-2xl group"
-              >
-                <div className="flex items-center gap-3">
-                  <ShoppingBag size={18} className="group-hover:text-white" />
-                  <span className="font-bold">Shop Gear</span>
-                </div>
-                <ArrowRight
-                  size={16}
-                  className="opacity-0 group-hover:opacity-100 transition-opacity"
-                />
-              </Link>
-              {(user?.role === 'OWNER' || user?.role === 'ADMIN') && (
-                <Link
-                  href="/admin"
-                  className="flex items-center justify-between p-4 bg-stadium-grey dark:bg-slate-800 hover:bg-blue-600 hover:text-white transition-all rounded-2xl group"
-                >
-                  <div className="flex items-center gap-3">
-                    <LayoutDashboard
-                      size={18}
-                      className="group-hover:text-white"
-                    />
-                    <span className="font-bold">Court Management</span>
-                  </div>
-                  <ArrowRight
-                    size={16}
-                    className="opacity-0 group-hover:opacity-100 transition-opacity"
-                  />
-                </Link>
-              )}
-            </div>
+    <div className="min-h-screen bg-studio-ground">
+      <div className="container mx-auto max-w-6xl px-4 py-8">
+        <header className="mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h1 className="text-3xl sm:text-4xl font-black text-studio-ink tracking-tight">
+              Welcome back, {user?.username ?? 'Player'}
+            </h1>
+            <p className="text-sm text-studio-secondary mt-1">
+              {isElevated
+                ? 'Manage your arenas, bookings, and match revenue from one console.'
+                : 'Track your upcoming pitch slots, match history, and gear orders.'}
+            </p>
           </div>
-        </div>
 
-        {/* Right Column */}
-        <div className="lg:col-span-2 space-y-8">
-          {user?.role === 'OWNER' || user?.role === 'ADMIN' ? (
-            <OwnerStats
-              revenue={userData.ownerStats?.revenue ?? 0}
-              totalBookings={userData.ownerStats?.totalBookings ?? 0}
-              pendingRequests={userData.ownerStats?.pendingRequests ?? 0}
-            />
-          ) : (
-            <UserStats
-              bookings={userData.bookings}
-              orders={userData.orders}
-            />
-          )}
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="self-start sm:self-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-studio-surface hover:bg-studio-danger/10 text-studio-secondary hover:text-studio-danger font-bold text-sm transition-colors border border-studio-border hover:border-studio-danger/30 cursor-pointer"
+          >
+            <LogOut size={16} aria-hidden="true" />
+            <span>Log Out</span>
+          </button>
+        </header>
 
-          <div className="bg-boundary-white dark:bg-stadium-surface p-8 rounded-3xl border border-stadium-grey dark:border-slate-700 shadow-sm">
-            <h3 className="text-2xl font-black text-stadium-dark dark:text-boundary-white mb-4 flex items-center justify-between">
-              <span>Your Activity</span>
-              <div className="flex gap-2 bg-stadium-grey dark:bg-slate-800 p-1 rounded-xl">
-                <button
-                  onClick={() => setActivityView('upcoming')}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                    activityView === 'upcoming'
-                      ? 'bg-field-green text-white shadow-sm'
-                      : 'text-gray-500 dark:text-gray-400 hover:text-stadium-dark dark:hover:text-boundary-white'
-                  }`}
-                >
-                  Upcoming
-                </button>
-                <button
-                  onClick={() => setActivityView('history')}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                    activityView === 'history'
-                      ? 'bg-field-green text-white shadow-sm'
-                      : 'text-gray-500 dark:text-gray-400 hover:text-stadium-dark dark:hover:text-boundary-white'
-                  }`}
-                >
-                  History
-                </button>
-              </div>
-            </h3>
-            <div className="space-y-4">
-              {userData.bookings.length === 0 &&
-              userData.orders.length === 0 ? (
-                <div className="text-center py-12">
-                  <p className="text-gray-500 dark:text-gray-400 italic">
-                    No recent activity found.
-                  </p>
-                </div>
-              ) : (
-                userData.bookings.slice(0, 5).map((booking) => (
-                  // FIX: use booking.id instead of array index for key
-                  <div
-                    key={booking.id}
-                    className="flex items-center justify-between p-4 border border-stadium-grey dark:border-slate-700 rounded-2xl hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors"
-                  >
-                    <div className="flex items-center gap-4">
-                      <div className="p-2 bg-field-green/10 text-field-green rounded-lg">
-                        <CalendarDays size={18} />
-                      </div>
-                      <div>
-                        {/* FIX: booking.court.name now valid because Court is typed on Booking */}
-                        <p className="font-bold text-stadium-dark dark:text-boundary-white">
-                          {booking.court_details?.name || 'Cricket Court'}
-                        </p>
-                        <p className="text-xs text-gray-500 dark:text-gray-400">
-                          {booking.date} • {booking.start_time} → {booking.end_time}
-                        </p>
-                      </div>
+        {fetchError ? (
+          <InlineErrorState
+            title="Could not load dashboard"
+            message={fetchError}
+            onRetry={() => setRetryKey((k) => k + 1)}
+          />
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            {/* Left Column */}
+            <div className="lg:col-span-1 space-y-6">
+              {/* Profile Summary */}
+              <div className="bg-studio-surface border border-studio-border shadow-sm p-5 rounded-2xl space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-2.5 bg-studio-muted border border-studio-border rounded-xl text-turf-text shrink-0">
+                      <UserIcon size={18} aria-hidden="true" />
                     </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-extrabold text-studio-ink truncate">
+                        {user?.first_name || user?.last_name
+                          ? `${user?.first_name ?? ''} ${user?.last_name ?? ''}`.trim()
+                          : user?.username}
+                      </p>
+                      <p className="text-xs text-studio-subtle truncate">@{user?.username}</p>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-md bg-turf-lime/15 text-turf-text border border-turf-lime/35 text-[10px] font-extrabold uppercase tracking-wider shrink-0">
+                    {user?.role || 'USER'}
+                  </span>
+                </div>
+                <div className="pt-3 border-t border-studio-border/80 space-y-1.5 text-xs text-studio-secondary">
+                  <div className="flex items-center gap-2 truncate">
+                    <Mail size={13} className="text-studio-subtle shrink-0" aria-hidden="true" />
+                    <span className="truncate">{user?.email || 'No email on file'}</span>
+                  </div>
+                  <div className="flex items-center gap-2 tabular-nums">
+                    <Phone size={13} className="text-studio-subtle shrink-0" aria-hidden="true" />
+                    <span>{user?.phone_number || 'Add phone at checkout'}</span>
+                  </div>
+                </div>
+              </div>
 
-                    {/* FIX: status is now a union type — compare to real backend values */}
-                    <span
-                      className={`px-3 py-1 rounded-full text-xs font-bold ${
-                        booking.status === 'CONFIRMED'
-                          ? 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300'
-                          : booking.status === 'COMPLETED'
-                            ? 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300'
-                            : booking.status === 'CANCELLED'
-                              ? 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300'
-                              : 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300'
+              <WeatherWidget />
+
+              <div className="bg-studio-surface border border-studio-border shadow-sm p-6 rounded-2xl">
+                <h3 className="text-base font-extrabold text-studio-ink mb-4 flex items-center gap-2">
+                  <Zap size={18} className="text-turf-text" aria-hidden="true" />
+                  <span>Quick Actions</span>
+                </h3>
+                <div className="grid grid-cols-1 gap-2.5">
+                  <Link
+                    href="/courts"
+                    className="flex items-center justify-between p-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink transition-colors rounded-xl group font-extrabold text-sm"
+                  >
+                    <div className="flex items-center gap-3">
+                      <CalendarDays size={17} aria-hidden="true" />
+                      <span>Book a Court</span>
+                    </div>
+                    <ArrowRight size={15} aria-hidden="true" />
+                  </Link>
+                  <Link
+                    href="/shop"
+                    className="flex items-center justify-between p-3.5 bg-studio-muted hover:bg-studio-ground border border-studio-border hover:border-studio-border-strong text-studio-ink transition-colors rounded-xl group font-bold text-sm"
+                  >
+                    <div className="flex items-center gap-3">
+                      <ShoppingBag size={17} className="text-turf-text" aria-hidden="true" />
+                      <span>Shop Gear</span>
+                    </div>
+                    <ArrowRight
+                      size={15}
+                      className="text-studio-subtle group-hover:text-studio-ink transition-colors"
+                      aria-hidden="true"
+                    />
+                  </Link>
+                  {isElevated && (
+                    <Link
+                      href="/admin"
+                      className="flex items-center justify-between p-3.5 bg-studio-muted hover:bg-studio-ground border border-studio-border hover:border-studio-border-strong text-studio-ink transition-colors rounded-xl group font-bold text-sm"
+                    >
+                      <div className="flex items-center gap-3">
+                        <LayoutDashboard size={17} className="text-turf-text" aria-hidden="true" />
+                        <span>{portalTitle}</span>
+                      </div>
+                      <ArrowRight
+                        size={15}
+                        className="text-studio-subtle group-hover:text-studio-ink transition-colors"
+                        aria-hidden="true"
+                      />
+                    </Link>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Right Column */}
+            <div className="lg:col-span-2 space-y-6">
+              {isElevated ? (
+                <OwnerStats
+                  revenue={userData.ownerStats?.revenue ?? 0}
+                  totalBookings={userData.ownerStats?.totalBookings ?? 0}
+                  pendingRequests={userData.ownerStats?.pendingRequests ?? 0}
+                />
+              ) : (
+                <UserStats bookings={userData.bookings} orders={userData.orders} />
+              )}
+
+              <div className="bg-studio-surface border border-studio-border shadow-sm p-6 sm:p-7 rounded-2xl">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+                  <h3 className="text-xl font-extrabold text-studio-ink tracking-tight">
+                    Your Activity
+                  </h3>
+                  <div className="flex gap-1 bg-studio-muted border border-studio-border p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setActivityView('upcoming')}
+                      aria-pressed={activityView === 'upcoming'}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        activityView === 'upcoming'
+                          ? 'bg-turf-lime text-turf-ink font-extrabold'
+                          : 'text-studio-secondary hover:text-studio-ink'
                       }`}
                     >
-                      {booking.status}
-                    </span>
+                      Upcoming
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActivityView('history')}
+                      aria-pressed={activityView === 'history'}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        activityView === 'history'
+                          ? 'bg-turf-lime text-turf-ink font-extrabold'
+                          : 'text-studio-secondary hover:text-studio-ink'
+                      }`}
+                    >
+                      History
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActivityView('orders')}
+                      aria-pressed={activityView === 'orders'}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        activityView === 'orders'
+                          ? 'bg-turf-lime text-turf-ink font-extrabold'
+                          : 'text-studio-secondary hover:text-studio-ink'
+                      }`}
+                    >
+                      Orders ({userData.orders.length})
+                    </button>
                   </div>
-                ))
-              )}
+                </div>
+
+                {activityView === 'orders' ? (
+                  <div className="space-y-3">
+                    {userData.orders.length === 0 ? (
+                      <EmptyState
+                        icon={<Package size={22} aria-hidden="true" />}
+                        title="No gear orders yet"
+                        description="Equip yourself with English willow bats, tape balls, and protective gear from our pro shop."
+                        actionLabel="Browse Shop"
+                        actionHref="/shop"
+                        className="bg-studio-ground/40"
+                      />
+                    ) : (
+                      userData.orders.map((order) => (
+                        <div
+                          key={order.id}
+                          className="p-4 bg-studio-ground border border-studio-border rounded-xl space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <div className="p-2 bg-studio-muted border border-studio-border text-turf-text rounded-lg">
+                                <Package size={16} aria-hidden="true" />
+                              </div>
+                              <div>
+                                <p className="font-bold text-sm text-studio-ink tabular-nums">
+                                  Order #{order.id}
+                                </p>
+                                <p className="text-xs text-studio-subtle tabular-nums">
+                                  {order.created_at ? order.created_at.slice(0, 10) : ''} · {order.total_items} item{order.total_items === 1 ? '' : 's'}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2.5">
+                              <span className="text-sm font-extrabold text-studio-ink tabular-nums">
+                                {formatPKR(order.total_amount)}
+                              </span>
+                              <span
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider border ${
+                                  order.payment_status === 'PAID'
+                                    ? 'bg-turf-lime/15 text-turf-text border-turf-lime/35'
+                                    : order.payment_status === 'FAILED'
+                                    ? 'bg-studio-danger/10 text-studio-danger border-studio-danger/30'
+                                    : 'bg-studio-warning/10 text-studio-warning border-studio-warning/30'
+                                }`}
+                              >
+                                {order.payment_status}
+                              </span>
+                            </div>
+                          </div>
+                          {order.items && order.items.length > 0 && (
+                            <div className="text-xs text-studio-secondary flex flex-wrap gap-x-4 gap-y-1 pt-2 border-t border-studio-border/60">
+                              {order.items.map((item) => (
+                                <span key={item.id} className="tabular-nums">
+                                  {item.product_name} × {item.quantity}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {userData.bookings.length === 0 ? (
+                      <EmptyState
+                        icon={<CalendarDays size={22} aria-hidden="true" />}
+                        title={
+                          activityView === 'upcoming'
+                            ? 'No upcoming matches'
+                            : 'No past bookings yet'
+                        }
+                        description={
+                          activityView === 'upcoming'
+                            ? 'Reserve a turf pitch in seconds to see your upcoming match schedule here.'
+                            : 'Completed and cancelled bookings will appear in your history log.'
+                        }
+                        actionLabel={
+                          activityView === 'upcoming' ? 'Book a Court' : 'View Upcoming'
+                        }
+                        actionHref={activityView === 'upcoming' ? '/courts' : undefined}
+                        onAction={
+                          activityView === 'history'
+                            ? () => setActivityView('upcoming')
+                            : undefined
+                        }
+                        className="bg-studio-ground/40"
+                      />
+                    ) : (
+                      userData.bookings.slice(0, 6).map((booking) => {
+                        const isPendingCancel = pendingCancelIds.includes(booking.id);
+                        const displayStatus = isPendingCancel ? 'CANCELLING' : booking.status;
+                        const canCancel =
+                          (booking.status === 'CONFIRMED' || booking.status === 'PENDING') &&
+                          isBookingFutureOrActive(booking) &&
+                          !isPendingCancel;
+
+                        return (
+                          <div
+                            key={booking.id}
+                            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 border border-studio-border rounded-xl transition-colors ${
+                              isPendingCancel
+                                ? 'bg-studio-muted/30 opacity-60'
+                                : 'bg-studio-ground hover:border-studio-border-strong'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3.5 min-w-0">
+                              <div className="p-2.5 bg-studio-muted border border-studio-border text-turf-text rounded-xl shrink-0">
+                                <CalendarDays size={17} aria-hidden="true" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="font-bold text-sm text-studio-ink truncate">
+                                  {booking.court_details?.name || 'Cricket Court'}
+                                </p>
+                                <p className="text-xs text-studio-secondary tabular-nums mt-0.5">
+                                  {booking.date} · {formatSlotRange(booking.start_time, booking.end_time)}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                              <span className="text-sm font-extrabold text-studio-ink tabular-nums">
+                                {formatPKR(booking.total_price)}
+                              </span>
+
+                              <span
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider border ${
+                                  displayStatus === 'CONFIRMED'
+                                    ? 'bg-turf-lime/15 text-turf-text border-turf-lime/35'
+                                    : displayStatus === 'COMPLETED'
+                                    ? 'bg-studio-muted text-studio-ink border-studio-border'
+                                    : displayStatus === 'CANCELLED' || displayStatus === 'CANCELLING'
+                                    ? 'bg-studio-danger/10 text-studio-danger border-studio-danger/30'
+                                    : 'bg-studio-warning/10 text-studio-warning border-studio-warning/30'
+                                }`}
+                              >
+                                {displayStatus}
+                              </span>
+
+                              {canCancel && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCancelWithUndo(booking)}
+                                  aria-label={`Cancel booking at ${booking.court_details?.name || 'court'}`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-studio-muted hover:bg-studio-danger/10 text-studio-secondary hover:text-studio-danger border border-studio-border hover:border-studio-danger/30 text-xs font-bold transition-colors cursor-pointer"
+                                >
+                                  <XCircle size={13} aria-hidden="true" />
+                                  <span>Cancel</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <RequireAuth>
+      <DashboardContent />
+    </RequireAuth>
   );
 }

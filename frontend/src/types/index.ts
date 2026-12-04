@@ -63,8 +63,10 @@ export interface Booking {
   court: number;
   court_details: Court;
   date: string;
+  end_date?: string | null;
   start_time: string;
   end_time: string;
+  contact_number?: string;
   total_price: string;
   advance_payment: string;
   status: 'PENDING' | 'CONFIRMED' | 'COMPLETED' | 'CANCELLED';
@@ -72,13 +74,27 @@ export interface Booking {
   created_at: string;
 }
 
+export interface BookedSlot {
+  start_time: string;
+  end_time: string;
+  date?: string;
+  end_date?: string;
+}
+
 export interface Review {
   id: number;
   user: number;
+  user_name?: string;
   court: number;
   rating: number;
   comment: string;
   created_at: string;
+}
+
+export interface ApiErrorData {
+  detail?: string;
+  non_field_errors?: string[];
+  [key: string]: unknown;
 }
 
 export interface Order {

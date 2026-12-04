@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { DollarSign, Calendar, Users, Clock, TrendingUp } from 'lucide-react';
+import { DollarSign, Calendar, Clock } from 'lucide-react';
 import { formatPKR } from '@/lib/format';
 
 interface OwnerStatsProps {
@@ -13,50 +13,63 @@ interface OwnerStatsProps {
 export default function OwnerStats({ revenue, totalBookings, pendingRequests }: OwnerStatsProps) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-      <div className="bg-boundary-white dark:bg-stadium-surface p-6 rounded-3xl border border-stadium-grey dark:border-slate-700 shadow-sm">
-        <div className="flex items-center gap-4 mb-4">
-          <div className="p-3 bg-green-100 text-green-600 rounded-2xl">
-            <DollarSign size={24} />
+      <div className="bg-studio-surface border border-studio-border shadow-sm p-6 rounded-2xl">
+        <div className="flex items-center gap-3 mb-4">
+          <div className="p-2.5 bg-turf-lime text-turf-ink rounded-xl">
+            <DollarSign size={18} aria-hidden="true" />
           </div>
-          <p className="text-sm font-bold text-gray-500 dark:text-gray-400 uppercase">Total Revenue</p>
+          <p className="text-xs font-bold text-studio-subtle uppercase tracking-wider">
+            Total Revenue
+          </p>
         </div>
-        <div className="flex items-end justify-between">
-          <h3 className="text-3xl font-black text-stadium-dark dark:text-boundary-white">
-            {formatPKR(revenue)}
-          </h3>
-          <div className="flex items-center gap-1 text-green-600 text-xs font-bold">
-            <TrendingUp size={14} /> +12%
-          </div>
-        </div>
+        <h3 className="text-2xl sm:text-3xl font-black text-studio-ink tabular-nums">
+          {formatPKR(revenue)}
+        </h3>
       </div>
 
-      <div className="bg-boundary-white dark:bg-stadium-surface p-6 rounded-3xl border border-stadium-grey dark:border-slate-700 shadow-sm">
-        <div className="flex items-center gap-4 mb-4">
-          <div className="p-3 bg-blue-100 text-blue-600 rounded-2xl">
-            <Calendar size={24} />
+      <div className="bg-studio-surface border border-studio-border shadow-sm p-6 rounded-2xl">
+        <div className="flex items-center gap-3 mb-4">
+          <div className="p-2.5 bg-studio-muted border border-studio-border text-studio-ink rounded-xl">
+            <Calendar size={18} aria-hidden="true" />
           </div>
-          <p className="text-sm font-bold text-gray-500 dark:text-gray-400 uppercase">Total Bookings</p>
+          <p className="text-xs font-bold text-studio-subtle uppercase tracking-wider">
+            Total Bookings
+          </p>
         </div>
-        <div className="flex items-end justify-between">
-          <h3 className="text-3xl font-black text-stadium-dark dark:text-boundary-white">
+        <div className="flex items-baseline justify-between gap-2">
+          <h3 className="text-2xl sm:text-3xl font-black text-studio-ink tabular-nums">
             {totalBookings}
           </h3>
-          <span className="text-xs text-gray-400">All time</span>
+          <span className="text-xs text-studio-subtle">All time</span>
         </div>
       </div>
 
-      <div className="bg-boundary-white dark:bg-stadium-surface p-6 rounded-3xl border border-stadium-grey dark:border-slate-700 shadow-sm">
-        <div className="flex items-center gap-4 mb-4">
-          <div className="p-3 bg-red-100 text-red-600 rounded-2xl">
-            <Clock size={24} />
+      <div className="bg-studio-surface border border-studio-border shadow-sm p-6 rounded-2xl">
+        <div className="flex items-center gap-3 mb-4">
+          <div
+            className={`p-2.5 rounded-xl border ${
+              pendingRequests > 0
+                ? 'bg-studio-warning/15 border-studio-warning/30 text-studio-warning'
+                : 'bg-studio-muted border-studio-border text-studio-secondary'
+            }`}
+          >
+            <Clock size={18} aria-hidden="true" />
           </div>
-          <p className="text-sm font-bold text-gray-500 dark:text-gray-400 uppercase">Pending Requests</p>
+          <p className="text-xs font-bold text-studio-subtle uppercase tracking-wider">
+            Pending Requests
+          </p>
         </div>
-        <div className="flex items-end justify-between">
-          <h3 className="text-3xl font-black text-stadium-dark dark:text-boundary-white">
+        <div className="flex items-baseline justify-between gap-2">
+          <h3 className="text-2xl sm:text-3xl font-black text-studio-ink tabular-nums">
             {pendingRequests}
           </h3>
-          <span className="text-xs text-red-500 font-bold">Needs attention</span>
+          <span
+            className={`text-xs font-bold ${
+              pendingRequests > 0 ? 'text-studio-warning' : 'text-studio-subtle'
+            }`}
+          >
+            {pendingRequests > 0 ? 'Needs attention' : 'All clear'}
+          </span>
         </div>
       </div>
     </div>

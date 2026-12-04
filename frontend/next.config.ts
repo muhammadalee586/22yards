@@ -1,21 +1,78 @@
 import type { NextConfig } from "next";
 
+type RemotePattern = NonNullable<NonNullable<NextConfig["images"]>["remotePatterns"]>[number];
+
+const remotePatterns: RemotePattern[] = [
+  {
+    protocol: "http",
+    hostname: "127.0.0.1",
+    port: "8000",
+    pathname: "/media/**",
+  },
+  {
+    protocol: "http",
+    hostname: "localhost",
+    port: "8000",
+    pathname: "/media/**",
+  },
+];
+
+const apiUrl = process.env.NEXT_PUBLIC_API_URL;
+if (apiUrl) {
+  try {
+    const parsed = new URL(apiUrl);
+    const protocol = parsed.protocol.replace(":", "");
+    if (protocol === "http" || protocol === "https") {
+      const alreadyListed = remotePatterns.some(
+        (p) =>
+          p.protocol === protocol &&
+          p.hostname === parsed.hostname &&
+          (p.port || "") === parsed.port
+      );
+      if (!alreadyListed) {
+        remotePatterns.push({
+          protocol,
+          hostname: parsed.hostname,
+          ...(parsed.port ? { port: parsed.port } : {}),
+          pathname: "/media/**",
+        });
+      }
+    }
+  } catch {
+    // Ignore malformed NEXT_PUBLIC_API_URL during config evaluation
+  }
+}
+
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
+  output: "standalone",
   images: {
-    remotePatterns: [
+    remotePatterns,
+  },
+  async headers() {
+    return [
       {
-        protocol: 'http',
-        hostname: '127.0.0.1',
-        port: '8000',
-        pathname: '/media/**',
+        source: "/(.*)",
+        headers: [
+          {
+            key: "X-Content-Type-Options",
+            value: "nosniff",
+          },
+          {
+            key: "X-Frame-Options",
+            value: "DENY",
+          },
+          {
+            key: "Referrer-Policy",
+            value: "strict-origin-when-cross-origin",
+          },
+          {
+            key: "Permissions-Policy",
+            value: "camera=(), microphone=(), geolocation=()",
+          },
+        ],
       },
-      {
-        protocol: 'http',
-        hostname: 'localhost',
-        port: '8000',
-        pathname: '/media/**',
-      },
-    ],
+    ];
   },
 };
 

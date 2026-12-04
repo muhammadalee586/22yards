@@ -1,121 +1,202 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useEffect } from 'react';
 import { X, Plus, Minus, Trash2, ShoppingBag } from 'lucide-react';
+import { useRouter } from 'next/navigation';
 import { useCartStore } from '@/store/useCartStore';
+import { useAuthStore } from '@/store/useAuthStore';
+import { useUndoStore } from '@/store/useUndoStore';
+import { toast } from '@/store/useToastStore';
 import { formatPKR, getMediaUrl } from '@/lib/format';
-import Link from 'next/link';
+import { CartItem } from '@/types';
+import { EmptyState } from '@/components/ui/StatePrimitives';
 
 export default function CartDrawer({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
-  const { items, updateQuantity, removeItem, getTotalPrice, clearCart } = useCartStore();
-  const [isCheckoutLoading, setIsCheckoutLoading] = useState(false);
+  const router = useRouter();
+  const { user } = useAuthStore();
+  const { items, updateQuantity, removeItem, restoreItem, getTotalPrice } = useCartStore();
+  const scheduleUndo = useUndoStore((state) => state.scheduleUndo);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  const handleRemoveWithUndo = (item: CartItem, index: number) => {
+    const snapshot: CartItem = { product: item.product, quantity: item.quantity };
+    removeItem(item.product.id);
+    scheduleUndo({
+      message: `Removed ${item.product.name}`,
+      detail: `${item.quantity} × ${formatPKR(item.product.price)}`,
+      durationMs: 6000,
+      onUndo: () => {
+        restoreItem(snapshot, index);
+      },
+    });
+  };
+
+  const handleCheckout = () => {
+    onClose();
+    if (!user) {
+      toast.info('Sign in to complete checkout — your cart is saved.');
+      router.push('/login?next=/checkout');
+      return;
+    }
+    router.push('/checkout');
+  };
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden">
-      <div 
-        className="absolute inset-0 bg-black/40 backdrop-blur-sm transition-opacity" 
+    <div className="fixed inset-0 z-[60] overflow-hidden" role="dialog" aria-modal="true" aria-label="Shopping Cart">
+      <div
+        className="absolute inset-0 bg-black/60 transition-opacity"
         onClick={onClose}
       />
-      <div className="absolute inset-y-0 right-0 max-w-md w-full bg-boundary-white dark:bg-stadium-surface shadow-2xl flex flex-col transition-transform duration-300 ease-in-out transform translate-x-0">
-        <div className="p-6 border-b border-stadium-grey dark:border-slate-700 flex justify-between items-center">
-          <h2 className="text-2xl font-black text-stadium-dark dark:text-boundary-white flex items-center gap-2">
-            <ShoppingBag size={24} className="text-field-green" /> Your Cart
+      <div className="absolute inset-y-0 right-0 max-w-md w-full bg-studio-surface border-l border-studio-border shadow-2xl flex flex-col">
+        <div className="p-6 border-b border-studio-border flex justify-between items-center">
+          <h2 className="text-xl font-extrabold text-studio-ink flex items-center gap-2.5 tracking-tight">
+            <ShoppingBag size={20} className="text-turf-text" aria-hidden="true" />
+            <span>Your Cart</span>
+            {items.length > 0 && (
+              <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-studio-muted border border-studio-border text-studio-secondary tabular-nums">
+                {items.reduce((sum, i) => sum + i.quantity, 0)}
+              </span>
+            )}
           </h2>
-          <button onClick={onClose} className="p-2 hover:bg-stadium-grey dark:hover:bg-slate-800 rounded-full transition-colors">
-            <X size={24} className="text-gray-500" />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close cart drawer"
+            className="p-2 hover:bg-studio-muted rounded-xl text-studio-secondary hover:text-studio-ink transition-colors cursor-pointer"
+          >
+            <X size={20} aria-hidden="true" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto p-6 space-y-4">
           {items.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center space-y-4">
-              <div className="p-6 bg-stadium-grey dark:bg-slate-800 rounded-full">
-                <ShoppingBag size={48} className="text-gray-400" />
-              </div>
-              <div>
-                <p className="text-lg font-bold text-gray-800 dark:text-white">Your cart is empty</p>
-                <p className="text-sm text-gray-500 dark:text-gray-400">Looks there isnt any gear added yet.</p>
-              </div>
-              <Link 
-                href="/shop" 
-                onClick={onClose}
-                className="px-6 py-3 bg-field-green text-white font-bold rounded-2xl hover:bg-field-green-light transition-all"
-              >
-                Start Shopping
-              </Link>
+            <div className="h-full flex items-center justify-center">
+              <EmptyState
+                icon={<ShoppingBag size={24} aria-hidden="true" />}
+                title="Your cart is empty"
+                description="Add certified bats, tape balls, or protective gear to get match-ready."
+                actionLabel="Browse Pro Shop"
+                actionHref="/shop"
+                onAction={onClose}
+                className="w-full border-none bg-transparent p-4"
+              />
             </div>
           ) : (
-            <div className="space-y-6">
-              {items.map((item) => (
-                <div key={item.product.id} className="flex gap-4 p-4 bg-stadium-grey/50 dark:bg-slate-800/50 rounded-2xl border border-stadium-grey dark:border-slate-700">
-                  <div className="w-20 h-20 bg-white dark:bg-slate-900 rounded-xl overflow-hidden shrink-0 border border-stadium-grey dark:border-slate-700">
-                    <img src={getMediaUrl(item.product.main_image)} alt={item.product.name} className="w-full h-full object-cover" />
-                  </div>
-                  <div className="flex-1 flex flex-col justify-between">
-                    <div className="flex justify-between items-start">
-                      <div>
-                        <h4 className="font-bold text-stadium-dark dark:text-boundary-white line-clamp-1">{item.product.name}</h4>
-                        <p className="text-sm font-black text-field-green">{formatPKR(item.product.price)}</p>
-                      </div>
-                      <button 
-                        onClick={() => removeItem(item.product.id)}
-                        className="p-1 text-gray-400 hover:text-red-500 transition-colors"
-                      >
-                        <Trash2 size={16} />
-                      </button>
+            <div className="space-y-4">
+              {items.map((item, idx) => {
+                const atStockLimit =
+                  typeof item.product.stock === 'number' &&
+                  item.product.stock > 0 &&
+                  item.quantity >= item.product.stock;
+
+                return (
+                  <div
+                    key={item.product.id}
+                    className="flex gap-4 p-4 bg-studio-muted border border-studio-border rounded-2xl"
+                  >
+                    <div className="w-20 h-20 bg-studio-surface rounded-xl overflow-hidden shrink-0 border border-studio-border">
+                      <img
+                        src={getMediaUrl(item.product.main_image)}
+                        alt={item.product.name}
+                        className="w-full h-full object-cover"
+                      />
                     </div>
-                    <div className="flex items-center justify-between mt-2">
-                      <div className="flex items-center gap-3 bg-white dark:bg-slate-900 rounded-lg border border-stadium-grey dark:border-slate-700 p-1">
-                        <button 
-                          onClick={() => updateQuantity(item.product.id, item.quantity - 1)}
-                          className="p-1 hover:bg-stadium-grey dark:hover:bg-slate-800 rounded-md transition-colors"
+                    <div className="flex-1 flex flex-col justify-between min-w-0">
+                      <div className="flex justify-between items-start gap-2">
+                        <div className="min-w-0">
+                          <h4 className="font-bold text-sm text-studio-ink line-clamp-1">
+                            {item.product.name}
+                          </h4>
+                          <p className="text-xs font-bold text-turf-text tabular-nums mt-0.5">
+                            {formatPKR(item.product.price)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveWithUndo(item, idx)}
+                          aria-label={`Remove ${item.product.name} from cart`}
+                          className="p-1.5 rounded-lg text-studio-subtle hover:text-studio-danger hover:bg-studio-danger/10 transition-colors cursor-pointer shrink-0"
                         >
-                          <Minus size={14} />
-                        </button>
-                        <span className="text-sm font-bold w-6 text-center">{item.quantity}</span>
-                        <button 
-                          onClick={() => updateQuantity(item.product.id, item.quantity + 1)}
-                          className="p-1 hover:bg-stadium-grey dark:hover:bg-slate-800 rounded-md transition-colors"
-                        >
-                          <Plus size={14} />
+                          <Trash2 size={15} aria-hidden="true" />
                         </button>
                       </div>
-                      <p className="text-sm font-black text-stadium-dark dark:text-boundary-white">
-                        {formatPKR((parseFloat(item.product.price) || 0) * item.quantity)}
-                      </p>
+                      <div className="flex items-center justify-between mt-3">
+                        <div className="flex items-center gap-2 bg-studio-surface border border-studio-border rounded-lg p-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (item.quantity <= 1) {
+                                handleRemoveWithUndo(item, idx);
+                              } else {
+                                updateQuantity(item.product.id, item.quantity - 1);
+                              }
+                            }}
+                            aria-label={`Decrease quantity of ${item.product.name}`}
+                            className="p-1 hover:bg-studio-muted rounded-md text-studio-ink transition-colors cursor-pointer active:scale-95"
+                          >
+                            <Minus size={13} aria-hidden="true" />
+                          </button>
+                          <span className="text-xs font-bold w-6 text-center tabular-nums text-studio-ink">
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={atStockLimit}
+                            onClick={() => updateQuantity(item.product.id, item.quantity + 1)}
+                            aria-label={`Increase quantity of ${item.product.name}`}
+                            title={atStockLimit ? `Max stock (${item.product.stock}) reached` : 'Increase quantity'}
+                            className="p-1 hover:bg-studio-muted rounded-md text-studio-ink transition-colors cursor-pointer active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed"
+                          >
+                            <Plus size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                        <p className="text-sm font-extrabold text-studio-ink tabular-nums">
+                          {formatPKR((parseFloat(item.product.price) || 0) * item.quantity)}
+                        </p>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
 
         {items.length > 0 && (
-          <div className="p-6 bg-boundary-white dark:bg-stadium-surface border-t border-stadium-grey dark:border-slate-700 space-y-6">
+          <div className="p-6 bg-studio-surface border-t border-studio-border space-y-5">
             <div className="space-y-2">
-              <div className="flex justify-between text-sm text-gray-500 dark:text-gray-400">
+              <div className="flex justify-between text-sm text-studio-secondary">
                 <span>Subtotal</span>
-                <span>{formatPKR(getTotalPrice())}</span>
+                <span className="tabular-nums font-medium">{formatPKR(getTotalPrice())}</span>
               </div>
-              <div className="flex justify-between text-sm text-gray-500 dark:text-gray-400">
+              <div className="flex justify-between text-sm text-studio-secondary">
                 <span>Shipping</span>
-                <span className="text-field-green font-bold">Free</span>
+                <span className="text-turf-text font-bold">Free</span>
               </div>
-              <div className="flex justify-between text-xl font-black text-stadium-dark dark:text-boundary-white pt-2 border-t border-stadium-grey dark:border-slate-700">
+              <div className="flex justify-between text-lg font-extrabold text-studio-ink pt-2.5 border-t border-studio-border">
                 <span>Total</span>
-                <span>{formatPKR(getTotalPrice())}</span>
+                <span className="tabular-nums">{formatPKR(getTotalPrice())}</span>
               </div>
             </div>
-            <Link 
-              href="/checkout" 
-              onClick={onClose}
-              className="block w-full py-4 bg-field-green text-white text-center font-black rounded-2xl hover:bg-field-green-light transition-all shadow-lg transform active:scale-95"
+            <button
+              type="button"
+              onClick={handleCheckout}
+              className="block w-full py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-center text-sm font-extrabold rounded-xl transition-colors shadow-sm cursor-pointer"
             >
-              Proceed to Checkout
-            </Link>
+              {user ? 'Proceed to Checkout' : 'Sign In to Checkout'}
+            </button>
           </div>
         )}
       </div>

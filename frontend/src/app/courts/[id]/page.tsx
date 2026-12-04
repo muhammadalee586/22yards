@@ -1,134 +1,161 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
-import { useParams, useRouter } from 'next/navigation';
-import apiClient from '@/lib/apiClient';
-import { Court } from '@/types';
-import { Calendar, Clock, MapPin, Star, Wind, ParkingCircle, ChevronLeft, Phone, MessageSquare, ThumbsUp, Moon, CalendarDays, AlertTriangle } from 'lucide-react';
-import { formatPKR, formatTime12h, getMediaUrl } from '@/lib/format';
+import React, { Suspense, useState, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import apiClient, { extractApiError } from '@/lib/apiClient';
+import { BookedSlot, Court, Review } from '@/types';
+import {
+  Calendar,
+  Clock,
+  MapPin,
+  Star,
+  ChevronLeft,
+  Phone,
+  MessageSquare,
+  Moon,
+  AlertTriangle,
+  Search,
+  Lock,
+  CheckCircle2,
+  Ticket,
+} from 'lucide-react';
+import { formatPKR, formatSlotRange, getArenaImage } from '@/lib/format';
+import { getNextDate, generateHourSlots, isSlotBooked } from '@/lib/slots';
 import { useAuthStore } from '@/store/useAuthStore';
 import { toast } from '@/store/useToastStore';
+import TurfVisualizer from '@/components/courts/TurfVisualizer';
+import { EmptyState, InlineErrorState, SkeletonBlock } from '@/components/ui/StatePrimitives';
 
-export interface SlotItem {
-  hour: string;
-  isNextDay: boolean;
-  label: string;
+interface PendingBookingDraft {
+  date?: string;
+  selectedSlots?: string[];
+  contactNumber?: string;
 }
 
-export function getNextDate(dateStr: string): string {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(y, m - 1, d);
-  dt.setDate(dt.getDate() + 1);
-  const yyyy = dt.getFullYear();
-  const mm = String(dt.getMonth() + 1).padStart(2, '0');
-  const dd = String(dt.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
+const emptySubscribe = () => () => {};
 
-/** Generate every hour slot within a court's operating window */
-export function generateHourSlots(openingTime: string, closingTime: string): SlotItem[] {
-  const slots: SlotItem[] = [];
-  const [openH] = openingTime.split(':').map(Number);
-  const [closeH] = closingTime.split(':').map(Number);
-
-  if (openH < closeH) {
-    for (let h = openH; h < closeH; h++) {
-      const hh = `${String(h).padStart(2, '0')}:00`;
-      slots.push({ hour: hh, isNextDay: false, label: formatTime12h(hh) });
-    }
-  } else {
-    // Overnight: openH to 23 (session date), 0 to closeH-1 (next calendar day)
-    for (let h = openH; h < 24; h++) {
-      const hh = `${String(h).padStart(2, '0')}:00`;
-      slots.push({ hour: hh, isNextDay: false, label: formatTime12h(hh) });
-    }
-    for (let h = 0; h < closeH; h++) {
-      const hh = `${String(h).padStart(2, '0')}:00`;
-      slots.push({ hour: hh, isNextDay: true, label: `${formatTime12h(hh)} (+1d)` });
-    }
-  }
-  return slots;
-}
-
-/** Check whether a slot is already booked using datetime comparisons */
-export function isSlotBooked(
-  slot: SlotItem,
-  bookingDate: string,
-  bookedSlots: { start_time: string; end_time: string; date?: string; end_date?: string }[]
-): boolean {
-  const slotDate = slot.isNextDay ? getNextDate(bookingDate) : bookingDate;
-  const [h] = slot.hour.split(':').map(Number);
-
-  const [y, m, d] = slotDate.split('-').map(Number);
-  const slotStart = new Date(y, m - 1, d, h, 0, 0).getTime();
-  const slotEnd = slotStart + 60 * 60 * 1000;
-
-  return bookedSlots.some((b) => {
-    const bDate = b.date || bookingDate;
-    const bEndDate = b.end_date || bDate;
-    const [bStartH, bStartM] = b.start_time.split(':').map(Number);
-    const [bEndH, bEndM] = b.end_time.split(':').map(Number);
-
-    const [bY, bM, bD] = bDate.split('-').map(Number);
-    const bStart = new Date(bY, bM - 1, bD, bStartH, bStartM || 0, 0).getTime();
-
-    const [bEY, bEM, bED] = bEndDate.split('-').map(Number);
-    const bEnd = new Date(bEY, bEM - 1, bED, bEndH, bEndM || 0, 0).getTime();
-
-    return slotStart < bEnd && slotEnd > bStart;
-  });
-}
-
-export default function CourtDetailsPage() {
+function CourtDetailsContent() {
   const params = useParams();
+  const searchParams = useSearchParams();
   const router = useRouter();
-  const courtId = params.id;
-  const { user } = useAuthStore();
+  const courtId = String(params.id || '');
+  const queryDate = searchParams.get('date');
+  const { user, hasHydrated } = useAuthStore();
+
+  const today = new Date().toISOString().split('T')[0];
+
+  const rawDraft = useSyncExternalStore(
+    emptySubscribe,
+    () => (courtId ? sessionStorage.getItem(`pending-booking-${courtId}`) : null),
+    () => null
+  );
+
+  const draft = useMemo(() => {
+    if (!rawDraft) return null;
+    try {
+      return JSON.parse(rawDraft) as PendingBookingDraft;
+    } catch {
+      return null;
+    }
+  }, [rawDraft]);
 
   const [court, setCourt] = useState<Court | null>(null);
-  const [reviews, setReviews] = useState<any[]>([]);
+  const [reviews, setReviews] = useState<Review[]>([]);
   const [availability, setAvailability] = useState<{
     opening_time: string;
     closing_time: string;
-    booked_slots: { start_time: string; end_time: string }[];
+    booked_slots: BookedSlot[];
   } | null>(null);
-  const [bookingDate, setBookingDate] = useState(new Date().toISOString().split('T')[0]);
+  const [dateOverride, setDateOverride] = useState<string | null>(null);
   const [selectedSlots, setSelectedSlots] = useState<string[]>([]);
-  const [contactNumber, setContactNumber] = useState('');
+  const [contactOverride, setContactOverride] = useState<string | null>(null);
+  const [restoredNotice, setRestoredNotice] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
+  const [retryKey, setRetryKey] = useState(0);
   const [bookingLoading, setBookingLoading] = useState(false);
   const [error, setError] = useState('');
 
   // Review submission state
   const [newRating, setNewRating] = useState(5);
   const [newComment, setNewComment] = useState('');
+  const [reviewError, setReviewError] = useState('');
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
 
+  const restoredDraftRef = useRef(false);
+
+  const safeQueryDate = queryDate && queryDate >= today ? queryDate : null;
+  const bookingDate =
+    dateOverride ??
+    (draft?.date && draft.date >= today ? draft.date : null) ??
+    safeQueryDate ??
+    today;
+  const contactNumber =
+    contactOverride ?? draft?.contactNumber ?? (hasHydrated ? user?.phone_number : '') ?? '';
+
   useEffect(() => {
+    if (!courtId) return;
+
+    let ignore = false;
     const fetchData = async () => {
       try {
+        setFetchError('');
         const [courtRes, availRes, reviewsRes] = await Promise.all([
           apiClient.get(`/courts/${courtId}/`),
           apiClient.get(`/courts/${courtId}/availability/?date=${bookingDate}`),
           apiClient.get(`/reviews/?court=${courtId}`).catch(() => ({ data: [] })),
         ]);
+        if (ignore) return;
         setCourt(courtRes.data);
         setAvailability(availRes.data);
         setReviews(reviewsRes.data.results || reviewsRes.data || []);
-        setSelectedSlots([]); // reset on date change
-      } catch (err) {
-        console.error('Error fetching court details:', err);
+
+        const slotsToRestore = !restoredDraftRef.current ? draft?.selectedSlots : null;
+        if (!restoredDraftRef.current) {
+          restoredDraftRef.current = true;
+        }
+
+        if (slotsToRestore && slotsToRestore.length > 0) {
+          const generated = generateHourSlots(
+            availRes.data.opening_time,
+            availRes.data.closing_time
+          );
+          const validRestored = slotsToRestore.filter((h) => {
+            const slotObj = generated.find((s) => s.hour === h);
+            return slotObj && !isSlotBooked(slotObj, bookingDate, availRes.data.booked_slots);
+          });
+          setSelectedSlots(validRestored);
+          if (validRestored.length > 0) {
+            setRestoredNotice(true);
+          }
+        } else {
+          setSelectedSlots([]);
+        }
+      } catch (err: unknown) {
+        if (!ignore) {
+          console.error('Error fetching court details:', err);
+          const status = (err as { response?: { status?: number } })?.response?.status;
+          if (status !== 404) {
+            setFetchError('Unable to load arena details and slot availability.');
+          }
+        }
       } finally {
-        setLoading(false);
+        if (!ignore) {
+          setLoading(false);
+        }
       }
     };
     fetchData();
-  }, [courtId, bookingDate]);
+    return () => {
+      ignore = true;
+    };
+  }, [courtId, bookingDate, retryKey, draft]);
 
-  /** Toggle an hour slot on/off — only if it isn't already booked */
   const toggleSlot = (slot: string) => {
-    setSelectedSlots(prev =>
-      prev.includes(slot) ? prev.filter(s => s !== slot) : [...prev, slot]
+    setRestoredNotice(false);
+    setSelectedSlots((prev) =>
+      prev.includes(slot) ? prev.filter((s) => s !== slot) : [...prev, slot]
     );
   };
 
@@ -136,21 +163,20 @@ export default function CourtDetailsPage() {
     ? generateHourSlots(availability.opening_time, availability.closing_time)
     : [];
 
-  // Operating days check for the selected bookingDate
   const [by, bm, bd] = bookingDate.split('-').map(Number);
   const selectedDateObj = new Date(by, (bm || 1) - 1, bd || 1);
   const DAY_CODES = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
   const selectedDayCode = DAY_CODES[selectedDateObj.getDay()];
-  const isDayAvailable = court?.operating_days && court.operating_days.length > 0
-    ? court.operating_days.includes(selectedDayCode)
-    : true;
+  const isDayAvailable =
+    court?.operating_days && court.operating_days.length > 0
+      ? court.operating_days.includes(selectedDayCode)
+      : true;
   const isOvernight = court ? court.closing_time <= court.opening_time : false;
 
-  /** Derive contiguous start/end time and calendar dates from selected slots */
   const getBookingTimes = () => {
     if (selectedSlots.length === 0 || allSlots.length === 0) return null;
 
-    const orderedSelected = allSlots.filter(s => selectedSlots.includes(s.hour));
+    const orderedSelected = allSlots.filter((s) => selectedSlots.includes(s.hour));
     if (orderedSelected.length === 0) return null;
 
     const first = orderedSelected[0];
@@ -162,17 +188,16 @@ export default function CourtDetailsPage() {
     const lastH = parseInt(last.hour.split(':')[0], 10);
     const nextH = (lastH + 1) % 24;
     const endTime = `${String(nextH).padStart(2, '0')}:00`;
-    const endDate = (last.isNextDay || lastH === 23) ? getNextDate(bookingDate) : bookingDate;
+    const endDate = last.isNextDay || lastH === 23 ? getNextDate(bookingDate) : bookingDate;
 
     return { startDate, endDate, startTime, endTime };
   };
 
-  /** Warn if selected slots are not contiguous */
   const isContiguous = (): boolean => {
     if (selectedSlots.length <= 1) return true;
     const indices = allSlots
       .map((s, idx) => (selectedSlots.includes(s.hour) ? idx : -1))
-      .filter(idx => idx !== -1);
+      .filter((idx) => idx !== -1);
     for (let i = 1; i < indices.length; i++) {
       if (indices[i] !== indices[i - 1] + 1) return false;
     }
@@ -183,13 +208,31 @@ export default function CourtDetailsPage() {
   const totalCost = court ? parseFloat(court.price_per_hour) * totalHours : 0;
   const times = getBookingTimes();
 
+  const saveDraftAndRedirectToLogin = () => {
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.setItem(
+          `pending-booking-${courtId}`,
+          JSON.stringify({
+            date: bookingDate,
+            selectedSlots,
+            contactNumber: contactNumber.trim(),
+          })
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+    toast.info('Sign in to confirm your booking — your selected slots are saved.');
+    router.push(`/login?next=${encodeURIComponent(`/courts/${courtId}`)}`);
+  };
+
   const handleBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
     if (!user) {
-      toast.info('Please sign in to book your court slot.');
-      router.push(`/login?next=/courts/${courtId}`);
+      saveDraftAndRedirectToLogin();
       return;
     }
 
@@ -219,28 +262,28 @@ export default function CourtDetailsPage() {
 
     setBookingLoading(true);
     try {
-      const times = getBookingTimes();
-      if (!times) {
+      const bookingTimes = getBookingTimes();
+      if (!bookingTimes) {
         setError('Please select a valid time slot.');
         return;
       }
 
       await apiClient.post('/bookings/', {
         court: courtId,
-        date: times.startDate,
-        end_date: times.endDate,
-        start_time: times.startTime.length === 5 ? `${times.startTime}:00` : times.startTime,
-        end_time: times.endTime.length === 5 ? `${times.endTime}:00` : times.endTime,
+        date: bookingTimes.startDate,
+        end_date: bookingTimes.endDate,
+        start_time: bookingTimes.startTime.length === 5 ? `${bookingTimes.startTime}:00` : bookingTimes.startTime,
+        end_time: bookingTimes.endTime.length === 5 ? `${bookingTimes.endTime}:00` : bookingTimes.endTime,
         contact_number: contactNumber.trim(),
         advance_payment: '0.00',
       });
-      toast.success('Court booking confirmed! 🏏 Enjoy your match!');
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(`pending-booking-${courtId}`);
+      }
+      toast.success('Match Pass confirmed! Enjoy your game.');
       router.push('/dashboard');
-    } catch (err: any) {
-      const msg = err.response?.data?.detail ||
-        (typeof err.response?.data === 'string' ? err.response?.data : null) ||
-        (err.response?.data && typeof err.response?.data === 'object' ? Object.values(err.response?.data).flat().join(' ') : null) ||
-        'Booking failed. Please try again.';
+    } catch (err: unknown) {
+      const msg = extractApiError(err, 'Booking failed. Please try again.');
       setError(msg);
       toast.error(msg);
     } finally {
@@ -250,267 +293,439 @@ export default function CourtDetailsPage() {
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setReviewError('');
     if (!user) {
       toast.info('Please sign in to leave a review.');
-      router.push(`/login?next=/courts/${courtId}`);
+      router.push(`/login?next=${encodeURIComponent(`/courts/${courtId}`)}`);
       return;
     }
     if (!newComment.trim()) {
-      toast.warning('Please enter a review comment.');
+      const msg = 'Please enter a review comment.';
+      setReviewError(msg);
+      toast.warning(msg);
       return;
     }
 
     try {
       setReviewSubmitting(true);
-      const res = await apiClient.post('/reviews/', {
+      const res = await apiClient.post<Review>('/reviews/', {
         court: courtId,
         rating: newRating,
         comment: newComment.trim(),
       });
-      toast.success('Review submitted successfully! Thank you.');
+      toast.success('Review submitted successfully.');
       setReviews([res.data, ...reviews]);
       setNewComment('');
-    } catch (err: any) {
-      const msg = err.response?.data?.detail || 'Only players with a completed match at this venue can review.';
+      setReviewError('');
+      const refreshedCourt = await apiClient.get(`/courts/${courtId}/`).catch(() => null);
+      if (refreshedCourt?.data) {
+        setCourt(refreshedCourt.data);
+      }
+    } catch (err: unknown) {
+      const msg = extractApiError(
+        err,
+        'Only players with a completed match at this venue can review.'
+      );
+      setReviewError(msg);
       toast.error(msg);
     } finally {
       setReviewSubmitting(false);
     }
   };
 
-  if (loading) return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
-  if (!court) return <div className="min-h-screen flex items-center justify-center">Court not found.</div>;
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-studio-ground">
+        <div className="container mx-auto max-w-6xl px-4 py-8 space-y-6">
+          <SkeletonBlock className="h-5 w-32" />
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <div className="lg:col-span-2 space-y-6">
+              <div className="bg-studio-surface rounded-2xl border border-studio-border overflow-hidden">
+                <SkeletonBlock className="h-80 w-full rounded-none" />
+                <div className="p-8 space-y-4">
+                  <SkeletonBlock className="h-8 w-2/3" />
+                  <SkeletonBlock className="h-4 w-1/2" />
+                  <div className="grid grid-cols-3 md:grid-cols-6 gap-3 pt-4">
+                    {[1, 2, 3, 4, 5, 6].map((i) => (
+                      <SkeletonBlock key={i} className="h-16 rounded-xl" />
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <SkeletonBlock className="h-80 rounded-2xl" />
+            </div>
+            <SkeletonBlock className="h-[520px] rounded-2xl" />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
-  // Today's date string for min date restriction
-  const today = new Date().toISOString().split('T')[0];
+  if (fetchError) {
+    return (
+      <div className="min-h-screen bg-studio-ground py-12 px-4">
+        <div className="container mx-auto max-w-2xl">
+          <InlineErrorState
+            title="Could not load arena"
+            message={fetchError}
+            onRetry={() => {
+              setLoading(true);
+              setRetryKey((k) => k + 1);
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (!court) {
+    return (
+      <div className="min-h-screen bg-studio-ground py-16 px-4">
+        <div className="container mx-auto max-w-xl">
+          <EmptyState
+            icon={<Search size={24} aria-hidden="true" />}
+            title="Arena not found"
+            description="This cricket court may have been removed or is temporarily unavailable."
+            actionLabel="Explore All Courts"
+            actionHref="/courts"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  const isGuest = hasHydrated && !user;
+  const bayNumber = String(court.id).padStart(2, '0');
 
   return (
-    <div className="min-h-screen bg-pitch-cream dark:bg-stadium-dark">
-      <div className="container mx-auto px-4 py-8">
-          <button
-            onClick={() => router.back()}
-            className="flex items-center gap-2 text-gray-500 hover:text-field-green mb-6 transition-colors cursor-pointer"
-          >
-            <ChevronLeft size={20} /> Back to Courts
-          </button>
+    <div className="min-h-screen bg-studio-ground">
+      <div className="container mx-auto max-w-6xl px-4 py-8">
+        <Link
+          href="/courts"
+          className="inline-flex items-center gap-1.5 text-sm font-semibold text-studio-secondary hover:text-studio-ink mb-6 transition-colors"
+        >
+          <ChevronLeft size={17} aria-hidden="true" />
+          <span>Back to Arenas</span>
+        </Link>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-            {/* Court Info */}
-            <div className="lg:col-span-2 space-y-8">
-              <div className="bg-boundary-white dark:bg-stadium-surface rounded-3xl overflow-hidden shadow-sm border border-stadium-grey dark:border-slate-700">
-                <img src={getMediaUrl(court.main_image)} alt={court.name} className="w-full h-96 object-cover" />
-                <div className="p-8">
-                  <div className="flex justify-between items-center mb-4">
-                    <h1 className="text-4xl font-black text-stadium-dark dark:text-boundary-white">{court.name}</h1>
-                    <div className="flex items-center gap-1 bg-field-green text-white px-3 py-1 rounded-full font-bold">
-                      <Star size={16} fill="currentColor" /> {court.average_rating}
-                    </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+          {/* Court Info, Timeline Tape & Visualizer */}
+          <div className="lg:col-span-2 space-y-8">
+            <div className="bg-studio-surface border border-studio-border shadow-sm rounded-2xl overflow-hidden">
+              <div className="relative h-80 sm:h-96 bg-studio-muted">
+                <img
+                  src={getArenaImage(court.main_image, Math.max(0, court.id - 1))}
+                  alt={court.name}
+                  className="w-full h-full object-cover"
+                />
+                <div className="absolute top-4 left-4 px-3 py-1 rounded-md bg-[#0E0E10]/90 text-[#F4F4F6] border border-[#2A2A32] text-xs font-extrabold uppercase tracking-widest tabular-nums">
+                  BAY #{bayNumber}
+                </div>
+              </div>
+              <div className="p-6 sm:p-8">
+                <div className="flex flex-wrap justify-between items-start gap-4 mb-3">
+                  <h1 className="font-display text-4xl sm:text-5xl font-extrabold uppercase text-studio-ink tracking-tight leading-none">
+                    {court.name}
+                  </h1>
+                  <div className="inline-flex items-center gap-1.5 bg-studio-muted border border-studio-border text-studio-ink px-3 py-1 rounded-full text-sm font-bold tabular-nums">
+                    <Star size={14} fill="currentColor" className="text-floodlight-amber" aria-hidden="true" />
+                    <span>{court.average_rating}</span>
                   </div>
-                  <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400 mb-6">
-                    <MapPin size={18} /> {court.address}, {court.city}
+                </div>
+                <div className="flex items-center gap-2 text-sm text-studio-secondary mb-5">
+                  <MapPin size={16} className="text-turf-text shrink-0" aria-hidden="true" />
+                  <span>{court.address}, {court.city}</span>
+                </div>
+                <p className="text-sm sm:text-base text-studio-secondary mb-7 leading-relaxed">
+                  {court.description}
+                </p>
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+                  <div className="p-3.5 bg-studio-muted border border-studio-border rounded-xl text-center">
+                    <span className="block text-[10px] text-studio-subtle uppercase font-bold tracking-wider mb-1">
+                      Price
+                    </span>
+                    <span className="text-sm font-extrabold text-turf-text tabular-nums">
+                      {formatPKR(court.price_per_hour)}/hr
+                    </span>
                   </div>
-                  <p className="text-lg text-gray-600 dark:text-gray-300 mb-8 leading-relaxed">
-                    {court.description}
+                  <div className="p-3.5 bg-studio-muted border border-studio-border rounded-xl text-center">
+                    <span className="block text-[10px] text-studio-subtle uppercase font-bold tracking-wider mb-1">
+                      Turf
+                    </span>
+                    <span className="text-sm font-bold text-studio-ink">{court.turf_type}</span>
+                  </div>
+                  <div className="p-3.5 bg-studio-muted border border-studio-border rounded-xl text-center">
+                    <span className="block text-[10px] text-studio-subtle uppercase font-bold tracking-wider mb-1">
+                      Timings
+                    </span>
+                    <span className="text-xs font-bold text-studio-ink tabular-nums whitespace-nowrap block mt-0.5">
+                      {formatSlotRange(court.opening_time, court.closing_time)}
+                    </span>
+                  </div>
+                  <div className="p-3.5 bg-studio-muted border border-studio-border rounded-xl text-center">
+                    <span className="block text-[10px] text-studio-subtle uppercase font-bold tracking-wider mb-1">
+                      Open Days
+                    </span>
+                    <span className="text-xs font-bold text-studio-ink block mt-0.5">
+                      {court.operating_days && court.operating_days.length === 7
+                        ? 'All 7 Days'
+                        : court.operating_days?.join(', ') || 'All Days'}
+                    </span>
+                  </div>
+                  <div className="p-3.5 bg-studio-muted border border-studio-border rounded-xl text-center">
+                    <span className="block text-[10px] text-studio-subtle uppercase font-bold tracking-wider mb-1">
+                      AC
+                    </span>
+                    <span className="text-sm font-bold text-studio-ink">{court.has_ac ? 'Yes' : 'No'}</span>
+                  </div>
+                  <div className="p-3.5 bg-studio-muted border border-studio-border rounded-xl text-center">
+                    <span className="block text-[10px] text-studio-subtle uppercase font-bold tracking-wider mb-1">
+                      Parking
+                    </span>
+                    <span className="text-sm font-bold text-studio-ink">{court.has_parking ? 'Yes' : 'No'}</span>
+                  </div>
+                </div>
+
+                {isOvernight && (
+                  <div className="mt-4 p-3.5 bg-studio-muted border border-studio-border rounded-xl flex items-center gap-2.5 text-xs text-studio-secondary">
+                    <Moon size={16} className="text-floodlight-amber flex-shrink-0" aria-hidden="true" />
+                    <span>
+                      <strong className="text-studio-ink">Overnight Venue:</strong> Operating past midnight into early morning for night matches.
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <TurfVisualizer
+              court={court}
+              allSlots={allSlots}
+              bookingDate={bookingDate}
+              bookedSlots={availability?.booked_slots ?? []}
+              selectedSlots={selectedSlots}
+              isDayAvailable={isDayAvailable}
+              isOvernight={isOvernight}
+              onToggleSlot={toggleSlot}
+            />
+
+            {/* Reviews & Ratings Section */}
+            <div className="bg-studio-surface border border-studio-border shadow-sm rounded-2xl p-6 sm:p-8 space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl sm:text-2xl font-extrabold text-studio-ink flex items-center gap-2.5 tracking-tight">
+                    <MessageSquare className="text-turf-text" size={20} aria-hidden="true" />
+                    <span>Verified Player Reviews</span>
+                  </h2>
+                  <p className="text-xs text-studio-secondary mt-1">
+                    Feedback from players who completed matches at this turf
                   </p>
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-                    <div className="p-4 bg-stadium-grey dark:bg-slate-800 rounded-2xl text-center">
-                      <span className="block text-xs text-gray-500 dark:text-gray-400 uppercase font-bold mb-1">Price</span>
-                      <span className="text-base font-black text-field-green dark:text-field-green-light">{formatPKR(court.price_per_hour)}/hr</span>
-                    </div>
-                    <div className="p-4 bg-stadium-grey dark:bg-slate-800 rounded-2xl text-center">
-                      <span className="block text-xs text-gray-500 dark:text-gray-400 uppercase font-bold mb-1">Turf</span>
-                      <span className="text-base font-bold dark:text-boundary-white">{court.turf_type}</span>
-                    </div>
-                    <div className="p-4 bg-stadium-grey dark:bg-slate-800 rounded-2xl text-center">
-                      <span className="block text-xs text-gray-500 dark:text-gray-400 uppercase font-bold mb-1">Timings</span>
-                      <span className="text-xs font-black text-field-green dark:text-field-green-light whitespace-nowrap block mt-1">
-                        {formatTime12h(court.opening_time)} - {formatTime12h(court.closing_time)}
-                      </span>
-                    </div>
-                    <div className="p-4 bg-stadium-grey dark:bg-slate-800 rounded-2xl text-center">
-                      <span className="block text-xs text-gray-500 dark:text-gray-400 uppercase font-bold mb-1">Open Days</span>
-                      <span className="text-xs font-bold text-field-green dark:text-field-green-light block mt-1">
-                        {court.operating_days && court.operating_days.length === 7
-                          ? 'All 7 Days'
-                          : court.operating_days?.join(', ') || 'All Days'}
-                      </span>
-                    </div>
-                    <div className="p-4 bg-stadium-grey dark:bg-slate-800 rounded-2xl text-center">
-                      <span className="block text-xs text-gray-500 dark:text-gray-400 uppercase font-bold mb-1">AC</span>
-                      <span className="text-base font-bold dark:text-boundary-white">{court.has_ac ? 'Yes' : 'No'}</span>
-                    </div>
-                    <div className="p-4 bg-stadium-grey dark:bg-slate-800 rounded-2xl text-center">
-                      <span className="block text-xs text-gray-500 dark:text-gray-400 uppercase font-bold mb-1">Parking</span>
-                      <span className="text-base font-bold dark:text-boundary-white">{court.has_parking ? 'Yes' : 'No'}</span>
-                    </div>
-                  </div>
-
-                  {isOvernight && (
-                    <div className="mt-4 p-3.5 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 rounded-2xl flex items-center gap-2.5 text-xs text-indigo-900 dark:text-indigo-200">
-                      <Moon size={18} className="text-indigo-600 flex-shrink-0" />
-                      <span><strong>🌙 Overnight Venue:</strong> Operating past midnight into the morning. Night matches available!</span>
-                    </div>
-                  )}
+                </div>
+                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-studio-muted border border-studio-border text-studio-ink font-bold text-sm tabular-nums">
+                  <Star size={14} fill="currentColor" className="text-floodlight-amber" aria-hidden="true" />
+                  <span>{court.average_rating} ({reviews.length})</span>
                 </div>
               </div>
 
-              {/* Reviews & Ratings Section */}
-              <div className="bg-boundary-white dark:bg-stadium-surface rounded-3xl p-8 shadow-sm border border-stadium-grey dark:border-slate-700 space-y-6">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="text-2xl font-black text-stadium-dark dark:text-boundary-white flex items-center gap-2">
-                      <MessageSquare className="text-field-green" size={24} /> Verified Player Reviews
-                    </h2>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                      Feedback from players who completed matches at this turf
-                    </p>
+              {/* Submit Review Gate / Form */}
+              {!hasHydrated ? (
+                <SkeletonBlock className="h-28 rounded-2xl" />
+              ) : isGuest ? (
+                <div className="p-5 bg-studio-muted border border-studio-border rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div className="p-2.5 rounded-xl bg-turf-lime/15 text-turf-text shrink-0">
+                      <Lock size={17} aria-hidden="true" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-extrabold text-studio-ink">
+                        Write a Verified Review
+                      </p>
+                      <p className="text-xs text-studio-secondary mt-0.5">
+                        Sign in with your player account after completing a match at this arena to post a rating.
+                      </p>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-field-green/10 text-field-green font-black text-sm">
-                    <Star size={16} fill="currentColor" />
-                    <span>{court.average_rating} ({reviews.length})</span>
-                  </div>
+                  <Link
+                    href={`/login?next=${encodeURIComponent(`/courts/${courtId}`)}`}
+                    className="self-start sm:self-auto px-5 py-2.5 rounded-xl bg-turf-lime hover:bg-turf-lime-hover text-turf-ink text-xs font-extrabold transition-colors whitespace-nowrap"
+                  >
+                    Sign In to Review
+                  </Link>
                 </div>
-
-                {/* Submit Review Form */}
-                <form onSubmit={handleReviewSubmit} className="p-5 bg-stadium-grey/30 dark:bg-slate-800/40 rounded-2xl border border-stadium-grey dark:border-slate-700/60 space-y-4">
+              ) : (
+                <form
+                  onSubmit={handleReviewSubmit}
+                  className="p-5 bg-studio-muted border border-studio-border rounded-2xl space-y-4"
+                >
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-bold text-gray-700 dark:text-gray-300">Leave Your Rating:</span>
+                    <span className="text-sm font-bold text-studio-ink">Write a Review</span>
                     <div className="flex items-center gap-1">
                       {[1, 2, 3, 4, 5].map((star) => (
                         <button
                           key={star}
                           type="button"
+                          aria-label={`Rate ${star} out of 5 stars`}
                           onClick={() => setNewRating(star)}
-                          className={`p-1 transition-transform hover:scale-125 cursor-pointer ${
-                            star <= newRating ? 'text-amber-400' : 'text-gray-300 dark:text-gray-600'
+                          className={`p-1 rounded-md transition-colors cursor-pointer ${
+                            star <= newRating ? 'text-floodlight-amber' : 'text-studio-subtle/40 hover:text-studio-subtle'
                           }`}
                         >
-                          <Star size={20} fill={star <= newRating ? 'currentColor' : 'none'} />
+                          <Star size={18} fill={star <= newRating ? 'currentColor' : 'none'} aria-hidden="true" />
                         </button>
                       ))}
                     </div>
                   </div>
                   <textarea
                     rows={2}
-                    placeholder={user ? "Share your experience with lighting, bounce, or turf quality..." : "Log in to leave a review after completing your match..."}
+                    aria-label="Review comment"
+                    placeholder="Share your experience with lighting, bounce, or turf quality..."
                     value={newComment}
-                    onChange={(e) => setNewComment(e.target.value)}
-                    disabled={!user || reviewSubmitting}
-                    className="w-full px-4 py-2.5 rounded-xl border border-stadium-grey dark:border-slate-700 bg-white dark:bg-stadium-dark text-sm outline-none focus:ring-2 ring-field-green disabled:opacity-60"
+                    onChange={(e) => {
+                      setNewComment(e.target.value);
+                      if (reviewError) setReviewError('');
+                    }}
+                    disabled={reviewSubmitting}
+                    className="w-full px-4 py-2.5 rounded-xl border border-studio-border bg-studio-surface text-sm text-studio-ink placeholder:text-studio-subtle outline-none focus-visible:border-studio-ink dark:focus-visible:border-turf-lime disabled:opacity-50"
                   />
-                  <div className="flex justify-end">
+
+                  {reviewError && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-studio-danger/10 border border-studio-danger/30 text-studio-danger text-xs font-semibold"
+                    >
+                      {reviewError}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-studio-subtle">
+                      Available to players with a completed match at this court.
+                    </span>
                     <button
                       type="submit"
-                      disabled={!user || reviewSubmitting || !newComment.trim()}
-                      className="px-5 py-2 rounded-xl bg-field-green hover:bg-field-green-light text-white text-xs font-bold transition-all shadow-sm disabled:opacity-50 cursor-pointer"
+                      disabled={reviewSubmitting || !newComment.trim()}
+                      aria-busy={reviewSubmitting}
+                      className="px-5 py-2 rounded-xl bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-xs font-extrabold transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                     >
                       {reviewSubmitting ? 'Submitting...' : 'Post Review'}
                     </button>
                   </div>
                 </form>
+              )}
 
-                {/* Reviews List */}
-                <div className="space-y-3 pt-2">
-                  {reviews.length === 0 ? (
-                    <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-6 italic">
-                      No reviews yet for this turf. Be the first to play and review!
-                    </p>
-                  ) : (
-                    reviews.map((rev) => (
-                      <div
-                        key={rev.id}
-                        className="p-4 rounded-2xl border border-stadium-grey/60 dark:border-slate-800 bg-white/50 dark:bg-stadium-dark/50 space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-sm text-gray-800 dark:text-gray-200">
-                              {rev.user_name || 'Verified Player'}
-                            </span>
-                            <span className="text-[10px] bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 font-bold px-2 py-0.5 rounded-full">
-                              Verified Match
-                            </span>
-                          </div>
-                          <div className="flex items-center text-amber-400 text-xs font-bold">
-                            {'★'.repeat(rev.rating)}
-                            <span className="text-gray-400 text-[11px] ml-1.5">{rev.created_at ? rev.created_at.slice(0, 10) : ''}</span>
-                          </div>
+              {/* Reviews List */}
+              <div className="space-y-3 pt-1">
+                {reviews.length === 0 ? (
+                  <p className="text-sm text-studio-secondary text-center py-6">
+                    No reviews yet for this turf. Play a match to share the first review.
+                  </p>
+                ) : (
+                  reviews.map((rev) => (
+                    <div
+                      key={rev.id}
+                      className="p-4 rounded-xl bg-studio-ground border border-studio-border space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-sm text-studio-ink">
+                            {rev.user_name || 'Verified Player'}
+                          </span>
+                          <span className="text-[10px] bg-turf-lime/15 text-turf-text border border-turf-lime/35 font-bold px-2 py-0.5 rounded-full">
+                            Verified Match
+                          </span>
                         </div>
-                        <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
-                          {rev.comment}
-                        </p>
+                        <div className="flex items-center text-floodlight-amber text-xs font-bold tabular-nums">
+                          <span>{'★'.repeat(rev.rating)}</span>
+                          <span className="text-studio-subtle text-[11px] ml-2">
+                            {rev.created_at ? rev.created_at.slice(0, 10) : ''}
+                          </span>
+                        </div>
                       </div>
-                    ))
-                  )}
-                </div>
+                      <p className="text-xs text-studio-secondary leading-relaxed">
+                        {rev.comment}
+                      </p>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
+          </div>
 
-            {/* Booking Panel */}
-            <div className="space-y-6">
-              <div className="bg-boundary-white dark:bg-stadium-surface p-8 rounded-3xl shadow-lg border border-stadium-grey dark:border-slate-700 sticky top-8">
-                <h2 className="text-2xl font-black text-stadium-dark dark:text-boundary-white mb-4">Book This Court</h2>
-
-                {/* Operating Hours & Days */}
-                <div className="flex items-start gap-3 p-4 bg-field-green/10 dark:bg-field-green-light/10 border border-field-green/20 rounded-2xl mb-6">
-                  <Clock className="text-field-green dark:text-field-green-light flex-shrink-0 mt-0.5" size={20} />
-                  <div className="flex-1">
-                    <span className="block text-xs font-bold uppercase tracking-wider text-field-green dark:text-field-green-light">
-                      Court Schedule
-                    </span>
-                    <span className="text-base font-black text-stadium-dark dark:text-boundary-white">
-                      {formatTime12h(court.opening_time)} – {formatTime12h(court.closing_time)}
-                    </span>
-                    <div className="flex items-center gap-1 text-xs text-gray-600 dark:text-gray-300 font-medium mt-1">
-                      <CalendarDays size={13} className="text-field-green" />
-                      <span>
-                        Open: {court.operating_days && court.operating_days.length === 7 ? 'Every Day' : court.operating_days?.join(', ') || 'All Days'}
-                      </span>
-                    </div>
-                  </div>
+          {/* Perforated Physical Stadium Match Pass Sidebar */}
+          <div className="space-y-6">
+            <div className="bg-studio-surface border border-studio-border shadow-md rounded-2xl sticky top-20 overflow-visible">
+              {/* Match Pass Carbon Header */}
+              <div className="bg-[#0E0E10] text-[#F4F4F6] p-5 rounded-t-2xl border-b border-[#2A2A32]">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.2em] text-[#10B981]">
+                    <Ticket size={13} aria-hidden="true" />
+                    Stadium Match Pass
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#16161A] border border-[#2A2A32] text-[10px] font-extrabold uppercase tracking-wider tabular-nums text-[#F59E0B]">
+                    BAY #{bayNumber}
+                  </span>
                 </div>
+                <h2 className="font-display text-2xl font-extrabold uppercase tracking-tight leading-none truncate">
+                  {court.name}
+                </h2>
+                <div className="flex items-center gap-2 text-[11px] text-[#9CA3AF] mt-2 tabular-nums">
+                  <Clock size={12} className="text-[#10B981]" aria-hidden="true" />
+                  <span>{formatSlotRange(court.opening_time, court.closing_time)}</span>
+                  <span>·</span>
+                  <span>{court.operating_days?.length === 7 ? 'Every Day' : court.operating_days?.join(', ') || 'All Days'}</span>
+                </div>
+              </div>
 
-                <form onSubmit={handleBooking} className="space-y-6">
-                  {/* Date picker — no past dates */}
+              <form onSubmit={handleBooking}>
+                {/* Upper Pass Controls */}
+                <div className="p-5 sm:p-6 space-y-5">
+                  {restoredNotice && (
+                    <div className="p-3 rounded-xl bg-turf-lime/15 border border-turf-lime/35 text-turf-text text-xs font-bold flex items-center gap-2">
+                      <CheckCircle2 size={15} className="shrink-0" aria-hidden="true" />
+                      <span>Your selected slots have been restored.</span>
+                    </div>
+                  )}
+
+                  {/* Date Picker */}
                   <div>
-                    <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">
-                      Select Date
+                    <label htmlFor="booking-date" className="block text-xs font-extrabold uppercase tracking-wider text-studio-ink mb-2">
+                      Match Date
                     </label>
                     <div className="relative">
-                      <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                      <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-studio-subtle" size={16} aria-hidden="true" />
                       <input
+                        id="booking-date"
                         type="date"
                         min={today}
-                        className="w-full pl-10 pr-4 py-3 rounded-xl border border-stadium-grey dark:border-slate-700 bg-boundary-white dark:bg-stadium-dark text-gray-800 dark:text-white focus:ring-2 ring-field-green outline-none"
+                        className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink tabular-nums hover:border-studio-border-strong focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors"
                         value={bookingDate}
-                        onChange={(e) => setBookingDate(e.target.value)}
+                        onChange={(e) => setDateOverride(e.target.value)}
                       />
                     </div>
 
                     {!isDayAvailable && (
-                      <div className="mt-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200 font-medium">
-                        <AlertTriangle size={16} className="text-amber-600 flex-shrink-0" />
-                        <span>Court is closed on {selectedDayCode}s. Open days: {court.operating_days?.join(', ') || 'All Days'}.</span>
-                      </div>
-                    )}
-
-                    {isOvernight && (
-                      <div className="mt-3 p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 flex items-center gap-2 text-xs text-indigo-900 dark:text-indigo-200 font-medium">
-                        <Moon size={16} className="text-indigo-600 flex-shrink-0" />
-                        <span>Overnight court: Slots past 12:00 AM belong to the next calendar morning.</span>
+                      <div className="mt-3 p-3 rounded-xl bg-studio-warning/10 border border-studio-warning/30 flex items-center gap-2 text-xs text-studio-warning font-medium">
+                        <AlertTriangle size={15} className="flex-shrink-0" aria-hidden="true" />
+                        <span>Closed on {selectedDayCode}s. Open: {court.operating_days?.join(', ') || 'All Days'}.</span>
                       </div>
                     )}
                   </div>
 
-                  {/* Hour slot grid */}
+                  {/* Quick Hour Grid */}
                   <div>
-                    <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-3">
-                      Select Hour Slots
-                      <span className="text-xs font-normal text-gray-400 ml-2">(tap to toggle)</span>
-                    </label>
+                    <div className="flex items-baseline justify-between mb-2">
+                      <span className="text-xs font-extrabold uppercase tracking-wider text-studio-ink">
+                        Quick Slot Pick
+                      </span>
+                      <span className="text-[11px] text-studio-subtle">Tap to toggle</span>
+                    </div>
                     {allSlots.length === 0 ? (
-                      <p className="text-sm text-gray-400 italic">Loading slots...</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {[1, 2, 3, 4].map((i) => (
+                          <SkeletonBlock key={i} className="h-10 rounded-xl" />
+                        ))}
+                      </div>
                     ) : (
-                      <div className="grid grid-cols-3 gap-2">
+                      <div className="grid grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-0.5">
                         {allSlots.map((slot) => {
                           const booked = availability
                             ? isSlotBooked(slot, bookingDate, availability.booked_slots)
@@ -521,21 +736,22 @@ export default function CourtDetailsPage() {
                               key={slot.hour}
                               type="button"
                               disabled={booked || !isDayAvailable}
+                              aria-pressed={selected}
                               onClick={() => toggleSlot(slot.hour)}
-                              className={`py-2 px-1 rounded-xl text-xs font-bold transition-all border flex flex-col items-center justify-center cursor-pointer ${
+                              className={`py-2 px-2 rounded-xl text-xs font-bold tabular-nums transition-colors border flex flex-col items-center justify-center ${
                                 !isDayAvailable
-                                  ? 'bg-gray-100 dark:bg-slate-800/50 text-gray-400 border-transparent cursor-not-allowed opacity-50'
+                                  ? 'bg-studio-muted/40 text-studio-subtle border-transparent cursor-not-allowed opacity-50'
                                   : booked
-                                  ? 'bg-red-100 dark:bg-red-950/40 text-red-400 border-red-200 dark:border-red-900/50 cursor-not-allowed line-through'
+                                  ? 'bg-studio-danger/10 text-studio-danger/70 border-studio-danger/20 cursor-not-allowed line-through'
                                   : selected
-                                  ? 'bg-field-green text-white border-field-green shadow-md scale-105'
-                                  : 'bg-stadium-grey dark:bg-slate-800 text-gray-700 dark:text-gray-300 border-transparent hover:border-field-green hover:text-field-green'
+                                  ? 'bg-turf-lime text-turf-ink border-turf-lime font-extrabold cursor-pointer shadow-sm'
+                                  : 'bg-studio-muted border-studio-border text-studio-ink hover:border-studio-border-strong cursor-pointer active:scale-[0.98]'
                               }`}
                             >
-                              <span>{formatTime12h(slot.hour)}</span>
+                              <span className="whitespace-nowrap">{formatSlotRange(slot.hour)}</span>
                               {slot.isNextDay && (
-                                <span className={`text-[10px] font-normal leading-tight mt-0.5 ${selected ? 'text-white/80' : 'text-indigo-500 dark:text-indigo-300'}`}>
-                                  Next Day
+                                <span className={`text-[10px] font-semibold leading-tight mt-0.5 ${selected ? 'text-turf-ink/80' : 'text-studio-subtle'}`}>
+                                  +1d Next Day
                                 </span>
                               )}
                             </button>
@@ -545,80 +761,125 @@ export default function CourtDetailsPage() {
                     )}
                   </div>
 
-                  {/* Summary */}
-                  {totalHours > 0 && (
-                    <div className="p-4 bg-field-green/10 dark:bg-field-green-light/10 rounded-2xl border border-field-green/20">
-                      {!isContiguous() && (
-                        <p className="text-xs text-orange-600 font-bold mb-2">
-                          ⚠ Please select consecutive slots only.
-                        </p>
-                      )}
-                      <div className="flex justify-between text-sm font-bold text-stadium-dark dark:text-boundary-white mb-1">
-                        <span>Duration</span>
-                        <span>{totalHours} hour{totalHours > 1 ? 's' : ''}</span>
-                      </div>
-                      {times && (
-                        <div className="space-y-1 mb-1">
-                          <div className="flex justify-between text-xs text-gray-500 dark:text-gray-400">
-                            <span>Time</span>
-                            <span>{formatTime12h(times.startTime)} → {formatTime12h(times.endTime)}</span>
-                          </div>
-                          {times.startDate !== times.endDate && (
-                            <div className="flex justify-between text-[11px] text-indigo-600 dark:text-indigo-400 font-semibold">
-                              <span>Schedule</span>
-                              <span>Spans overnight into next morning 🌙</span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                      <div className="flex justify-between text-base font-black text-field-green dark:text-field-green-light mt-2 pt-2 border-t border-field-green/20">
-                        <span>Total</span>
-                        <span>{formatPKR(totalCost)}</span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Contact number */}
+                  {/* Contact Number */}
                   <div>
-                    <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">
-                      Contact Number
-                      <span className="text-xs font-normal text-gray-400 ml-2">(shared with court owner)</span>
+                    <label htmlFor="contact-number" className="block text-xs font-extrabold uppercase tracking-wider text-studio-ink mb-2">
+                      Captain Contact
                     </label>
                     <div className="relative">
-                      <Phone className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                      <Phone className="absolute left-3 top-1/2 -translate-y-1/2 text-studio-subtle" size={15} aria-hidden="true" />
                       <input
+                        id="contact-number"
                         type="tel"
-                        required
+                        required={!isGuest}
                         placeholder="e.g. 0300-1234567"
-                        className="w-full pl-10 pr-4 py-3 rounded-xl border border-stadium-grey dark:border-slate-700 bg-boundary-white dark:bg-stadium-dark text-gray-800 dark:text-white focus:ring-2 ring-field-green outline-none"
+                        className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink tabular-nums placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors"
                         value={contactNumber}
-                        onChange={(e) => setContactNumber(e.target.value)}
+                        onChange={(e) => setContactOverride(e.target.value)}
                       />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Perforated Tear Line with Side Punch Notches */}
+                <div className="relative flex items-center py-1" aria-hidden="true">
+                  <span className=" -ml-2.5 w-5 h-5 rounded-full bg-studio-ground border-r border-studio-border shrink-0" />
+                  <div className="flex-1 border-t-2 border-dashed border-studio-border-strong mx-1" />
+                  <span className=" -mr-2.5 w-5 h-5 rounded-full bg-studio-ground border-l border-studio-border shrink-0" />
+                </div>
+
+                {/* Lower Stub: Fare Ledger & Lock Action */}
+                <div className="p-5 sm:p-6 pt-4 space-y-4">
+                  <div className="space-y-1.5 text-xs">
+                    {totalHours > 0 && !isContiguous() && (
+                      <p className="text-xs text-studio-warning font-bold mb-2 flex items-center gap-1.5">
+                        <AlertTriangle size={14} aria-hidden="true" />
+                        <span>Select consecutive slots only.</span>
+                      </p>
+                    )}
+                    <div className="flex justify-between text-studio-secondary">
+                      <span>Hourly Rate</span>
+                      <span className="tabular-nums font-semibold text-studio-ink">
+                        {formatPKR(court.price_per_hour)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-studio-secondary">
+                      <span>Duration</span>
+                      <span className="tabular-nums font-semibold text-studio-ink">
+                        {totalHours > 0 ? `${totalHours} hr${totalHours > 1 ? 's' : ''}` : '—'}
+                      </span>
+                    </div>
+                    {times && (
+                      <div className="flex justify-between text-studio-secondary">
+                        <span>Window</span>
+                        <span className="tabular-nums font-semibold text-studio-ink">
+                          {formatSlotRange(times.startTime, times.endTime)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between items-baseline text-base font-extrabold text-studio-ink pt-2.5 border-t border-studio-border">
+                      <span className="uppercase tracking-wider text-xs">Match Total</span>
+                      <span className="text-xl tabular-nums text-turf-text">
+                        {formatPKR(totalCost)}
+                      </span>
                     </div>
                   </div>
 
                   {error && (
-                    <div className="p-4 bg-red-100 text-red-700 rounded-xl text-sm font-medium border border-red-200">
+                    <div role="alert" className="p-3 bg-studio-danger/10 text-studio-danger rounded-xl text-xs font-semibold border border-studio-danger/30">
                       {error}
                     </div>
                   )}
 
-                  <button
-                    type="submit"
-                    disabled={bookingLoading || selectedSlots.length === 0 || !isContiguous()}
-                    className="w-full py-4 bg-field-green hover:bg-field-green-light text-white font-black rounded-2xl transition-all transform active:scale-95 disabled:opacity-50 shadow-lg cursor-pointer"
-                  >
-                    {bookingLoading
-                      ? 'Processing...'
-                      : selectedSlots.length === 0
-                      ? 'Select Slots to Book'
-                      : `Confirm Booking · ${formatPKR(totalCost)}`}
-                  </button>
-                </form>
-              </div>
+                  {isGuest ? (
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={saveDraftAndRedirectToLogin}
+                        className="w-full py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-sm font-extrabold uppercase tracking-wider rounded-xl transition-colors shadow-sm cursor-pointer tabular-nums"
+                      >
+                        {selectedSlots.length > 0
+                          ? `Sign In to Lock · ${formatPKR(totalCost)}`
+                          : 'Sign In to Lock Bay'}
+                      </button>
+                      <p className="text-[11px] text-center text-studio-subtle">
+                        Selected date & slots are preserved across sign-in.
+                      </p>
+                    </div>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={bookingLoading || selectedSlots.length === 0 || !isContiguous() || !isDayAvailable}
+                      aria-busy={bookingLoading}
+                      className="w-full py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-sm font-extrabold uppercase tracking-wider rounded-xl transition-colors disabled:opacity-45 disabled:cursor-not-allowed shadow-sm cursor-pointer tabular-nums"
+                    >
+                      {bookingLoading
+                        ? 'Locking Bay...'
+                        : selectedSlots.length === 0
+                        ? 'Select Slots to Lock'
+                        : `Lock Match Pass · ${formatPKR(totalCost)}`}
+                    </button>
+                  )}
+                </div>
+              </form>
             </div>
           </div>
         </div>
       </div>
-    );
+    </div>
+  );
+}
+
+export default function CourtDetailsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-studio-ground container mx-auto max-w-6xl px-4 py-8">
+          <SkeletonBlock className="h-[520px] rounded-2xl" />
+        </div>
+      }
+    >
+      <CourtDetailsContent />
+    </Suspense>
+  );
 }
