@@ -111,9 +111,9 @@ const Navbar = () => {
 
   return (
     <>
-      <nav className="sticky top-0 z-50 w-full bg-studio-surface border-b border-studio-border shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between h-16 items-center">
+      <nav className="sticky top-0 z-50 h-16 w-full bg-studio-surface border-b border-studio-border shadow-xs">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8">
+          <div className="flex justify-between h-full items-center">
             <Link href="/" className="flex items-center gap-2 group">
               <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-turf-lime text-turf-ink font-black text-xs tabular-nums tracking-tighter shadow-sm">
                 22

@@ -16,7 +16,7 @@
   --studio-border-strong: #C5C0B4;
   --studio-ink: #111113;
   --studio-ink-secondary: #4B4B52;
-  --studio-ink-muted: #71717A;
+  --studio-ink-muted: #5A5A62;
   --studio-accent: #10B981;
   --studio-accent-hover: #059669;
   --studio-accent-active: #047857;
@@ -110,6 +110,10 @@
   }
 }
 
+html {
+  scroll-padding-top: 8.5rem;
+}
+
 body {
   background-color: var(--studio-ground);
   color: var(--studio-ink);
@@ -150,4 +154,13 @@ textarea:focus-visible,
   .animate-undo-drain {
     animation-duration: 0.01ms !important;
   }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

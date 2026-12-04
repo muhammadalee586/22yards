@@ -19,13 +19,22 @@ export default function CartDrawer({ isOpen, onClose }: { isOpen: boolean; onClo
 
   useEffect(() => {
     if (!isOpen) return;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isOpen, onClose]);
 
   const handleRemoveWithUndo = (item: CartItem, index: number) => {
@@ -54,7 +63,12 @@ export default function CartDrawer({ isOpen, onClose }: { isOpen: boolean; onClo
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] overflow-hidden" role="dialog" aria-modal="true" aria-label="Shopping Cart">
+    <div
+      className="fixed inset-0 z-[60] overflow-hidden overscroll-contain"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Shopping Cart"
+    >
       <div
         className="absolute inset-0 bg-black/60 transition-opacity"
         onClick={onClose}
@@ -74,7 +88,7 @@ export default function CartDrawer({ isOpen, onClose }: { isOpen: boolean; onClo
             type="button"
             onClick={onClose}
             aria-label="Close cart drawer"
-            className="p-2 hover:bg-studio-muted rounded-xl text-studio-secondary hover:text-studio-ink transition-colors cursor-pointer"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center hover:bg-studio-muted rounded-xl text-studio-secondary hover:text-studio-ink transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:outline-none"
           >
             <X size={20} aria-hidden="true" />
           </button>
@@ -127,13 +141,13 @@ export default function CartDrawer({ isOpen, onClose }: { isOpen: boolean; onClo
                           type="button"
                           onClick={() => handleRemoveWithUndo(item, idx)}
                           aria-label={`Remove ${item.product.name} from cart`}
-                          className="p-1.5 rounded-lg text-studio-subtle hover:text-studio-danger hover:bg-studio-danger/10 transition-colors cursor-pointer shrink-0"
+                          className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-studio-subtle hover:text-studio-danger hover:bg-studio-danger/10 transition-colors cursor-pointer shrink-0 focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:outline-none"
                         >
-                          <Trash2 size={15} aria-hidden="true" />
+                          <Trash2 size={16} aria-hidden="true" />
                         </button>
                       </div>
                       <div className="flex items-center justify-between mt-3">
-                        <div className="flex items-center gap-2 bg-studio-surface border border-studio-border rounded-lg p-1">
+                        <div className="flex items-center gap-1 bg-studio-surface border border-studio-border rounded-xl p-1">
                           <button
                             type="button"
                             onClick={() => {
@@ -144,9 +158,9 @@ export default function CartDrawer({ isOpen, onClose }: { isOpen: boolean; onClo
                               }
                             }}
                             aria-label={`Decrease quantity of ${item.product.name}`}
-                            className="p-1 hover:bg-studio-muted rounded-md text-studio-ink transition-colors cursor-pointer active:scale-95"
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center hover:bg-studio-muted rounded-lg text-studio-ink transition-colors cursor-pointer active:scale-95 focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:outline-none"
                           >
-                            <Minus size={13} aria-hidden="true" />
+                            <Minus size={14} aria-hidden="true" />
                           </button>
                           <span className="text-xs font-bold w-6 text-center tabular-nums text-studio-ink">
                             {item.quantity}
@@ -157,9 +171,9 @@ export default function CartDrawer({ isOpen, onClose }: { isOpen: boolean; onClo
                             onClick={() => updateQuantity(item.product.id, item.quantity + 1)}
                             aria-label={`Increase quantity of ${item.product.name}`}
                             title={atStockLimit ? `Max stock (${item.product.stock}) reached` : 'Increase quantity'}
-                            className="p-1 hover:bg-studio-muted rounded-md text-studio-ink transition-colors cursor-pointer active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed"
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center hover:bg-studio-muted rounded-lg text-studio-ink transition-colors cursor-pointer active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:outline-none"
                           >
-                            <Plus size={13} aria-hidden="true" />
+                            <Plus size={14} aria-hidden="true" />
                           </button>
                         </div>
                         <p className="text-sm font-extrabold text-studio-ink tabular-nums">
@@ -193,7 +207,7 @@ export default function CartDrawer({ isOpen, onClose }: { isOpen: boolean; onClo
             <button
               type="button"
               onClick={handleCheckout}
-              className="block w-full py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-center text-sm font-extrabold rounded-xl transition-colors shadow-sm cursor-pointer"
+              className="block w-full min-h-[44px] py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-center text-sm font-extrabold rounded-xl transition-colors shadow-sm cursor-pointer focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:outline-none"
             >
               {user ? 'Proceed to Checkout' : 'Sign In to Checkout'}
             </button>

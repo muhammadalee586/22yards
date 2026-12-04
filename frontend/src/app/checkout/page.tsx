@@ -161,7 +161,7 @@ export default function CheckoutPage() {
       <div className="max-w-4xl mx-auto">
         <Link
           href="/shop"
-          className="inline-flex items-center gap-1.5 text-sm text-studio-secondary hover:text-studio-ink mb-6 transition-colors font-semibold"
+          className="inline-flex items-center gap-1.5 min-h-[44px] px-2 -ml-2 rounded-lg text-sm text-studio-secondary hover:text-studio-ink mb-6 transition-colors font-semibold focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:outline-none"
         >
           <ArrowLeft size={16} aria-hidden="true" />
           <span>Back to Shop</span>
@@ -185,7 +185,7 @@ export default function CheckoutPage() {
                   <button
                     type="button"
                     onClick={saveDraftAndGoToLogin}
-                    className="px-4 py-2 bg-turf-lime hover:bg-turf-lime-hover text-turf-ink rounded-xl text-xs font-extrabold transition-colors flex-shrink-0 cursor-pointer"
+                    className="min-h-[44px] px-4 py-2 bg-turf-lime hover:bg-turf-lime-hover text-turf-ink rounded-xl text-xs font-extrabold transition-colors flex-shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:outline-none"
                   >
                     Sign In
                   </button>
@@ -203,7 +203,7 @@ export default function CheckoutPage() {
                     required={Boolean(user)}
                     value={phone}
                     onChange={(e) => setPhoneOverride(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink tabular-nums placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors"
+                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink tabular-nums placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:border-turf-lime focus-visible:outline-none transition-colors"
                     placeholder="03xx-xxxxxxx"
                   />
                 </div>
@@ -218,7 +218,7 @@ export default function CheckoutPage() {
                     rows={3}
                     value={address}
                     onChange={(e) => setAddressOverride(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors"
+                    className="w-full px-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:border-turf-lime focus-visible:outline-none transition-colors"
                     placeholder="House #, Street, Area, City"
                   />
                 </div>
@@ -234,7 +234,7 @@ export default function CheckoutPage() {
                   type="submit"
                   disabled={loading}
                   aria-busy={loading}
-                  className="w-full py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-sm font-extrabold rounded-xl transition-colors flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer tabular-nums"
+                  className="w-full min-h-[44px] py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-sm font-extrabold rounded-xl transition-colors flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer tabular-nums focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:outline-none"
                 >
                   {loading ? (
                     <Loader2 className="animate-spin" size={18} aria-hidden="true" />
