@@ -15,6 +15,11 @@ const remotePatterns: RemotePattern[] = [
     port: "8000",
     pathname: "/media/**",
   },
+  {
+    protocol: "https",
+    hostname: "*.onrender.com",
+    pathname: "/media/**",
+  },
 ];
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL;
@@ -45,7 +50,7 @@ if (apiUrl) {
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
-  output: "standalone",
+  ...(process.env.VERCEL !== "1" ? { output: "standalone" as const } : {}),
   images: {
     remotePatterns,
   },
