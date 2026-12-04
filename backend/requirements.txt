@@ -9,3 +9,5 @@ mysqlclient==2.3.0
 pillow==12.3.0
 requests
 PyJWT
+gunicorn==27.0.1
+whitenoise==6.8.2

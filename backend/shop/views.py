@@ -1,109 +1,147 @@
-from rest_framework import viewsets, status
-from rest_framework.response import Response
-from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
-from django.db import transaction
-from .models import Category, Product, Order, OrderItem
-from .serializers import CategorySerializer, ProductSerializer, OrderSerializer, OrderCreateSerializer
-from core.permissions import IsAdminOrReadOnly, IsOwnerRoleOrReadOnly, IsAdminRole
 from decimal import Decimal
+import logging
+
+from django.db import transaction
+from rest_framework import serializers, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+
+from core.permissions import IsAdminOrReadOnly, IsAdminRole, IsAuthorOrAdmin
+
+from .models import Category, Order, OrderItem, Product
+from .serializers import (
+    CategorySerializer,
+    OrderCreateSerializer,
+    OrderSerializer,
+    ProductSerializer,
+)
+
+logger = logging.getLogger(__name__)
+
 
 class CategoryViewSet(viewsets.ModelViewSet):
+    """Manage cricket store product categories."""
+
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
     permission_classes = [IsAdminOrReadOnly]
 
+
 class ProductViewSet(viewsets.ModelViewSet):
-    queryset = Product.objects.all()
+    """Manage cricket equipment catalog and featured listings."""
+
+    queryset = Product.objects.select_related('category')
     serializer_class = ProductSerializer
     permission_classes = [IsAdminOrReadOnly]
 
     def get_queryset(self):
-        # For non-admins, list only available products
+        base_qs = Product.objects.select_related('category')
         user = self.request.user
         if not user or not user.is_authenticated or getattr(user, 'role', None) != 'ADMIN':
-            return Product.objects.filter(is_available=True)
-        return super().get_queryset()
+            return base_qs.filter(is_available=True)
+        return base_qs
 
     @action(detail=False, methods=['get'])
     def featured(self, request):
-        featured_products = Product.objects.filter(is_featured=True, is_available=True)
+        featured_products = Product.objects.select_related('category').filter(
+            is_featured=True,
+            is_available=True,
+        )
         serializer = self.get_serializer(featured_products, many=True)
         return Response(serializer.data)
 
+
 class OrderViewSet(viewsets.ModelViewSet):
-    queryset = Order.objects.all()
+    """Manage customer gear orders with deterministic row-locked inventory updates."""
+
+    queryset = Order.objects.select_related('user').prefetch_related('items__product')
     serializer_class = OrderSerializer
-    permission_classes = [IsAuthenticated]
+
+    def get_permissions(self):
+        if self.action in ['retrieve', 'update', 'partial_update']:
+            return [IsAuthenticated(), IsAuthorOrAdmin()]
+        if self.action in ['destroy', 'mark_paid']:
+            return [IsAuthenticated(), IsAdminRole()]
+        return [IsAuthenticated()]
 
     def get_queryset(self):
         user = self.request.user
         if not user or not user.is_authenticated:
             return Order.objects.none()
+        base_qs = Order.objects.select_related('user').prefetch_related('items__product')
         if getattr(user, 'role', None) == 'ADMIN':
-            return Order.objects.all()
-        return Order.objects.filter(user=user)
+            return base_qs
+        return base_qs.filter(user=user)
 
     def create(self, request, *args, **kwargs):
-        # 1. Validate input using OrderCreateSerializer
         serializer = OrderCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         validated_data = serializer.validated_data
 
-        # 2. Process order atomically
+        cart_items = sorted(validated_data['items'], key=lambda entry: entry['product_id'])
+        product_ids = [entry['product_id'] for entry in cart_items]
+
         try:
             with transaction.atomic():
-                cart_items = validated_data['items']
-                total_amount = Decimal('0.00')
-                order_items_to_create = []
+                # Lock products in ascending ID order so concurrent orders cannot deadlock.
+                locked_products = {
+                    p.id: p
+                    for p in Product.objects.select_for_update().filter(pk__in=product_ids).order_by('id')
+                }
 
-                for item in cart_items:
-                    p_id = item['product_id']
-                    qty = int(item['quantity'])
-                    
-                    # Lock product row to prevent race conditions on stock
-                    product = Product.objects.select_for_update().get(pk=p_id)
-                    
+                total_amount = Decimal('0.00')
+                pending_items = []
+
+                for entry in cart_items:
+                    product = locked_products.get(entry['product_id'])
+                    qty = entry['quantity']
+
+                    if product is None:
+                        raise serializers.ValidationError({'detail': 'One or more products not found.'})
                     if not product.is_available:
-                        return Response({"detail": f"Product {product.name} is currently unavailable."}, status=status.HTTP_400_BAD_REQUEST)
-                    
+                        raise serializers.ValidationError(
+                            {'detail': f'Product {product.name} is currently unavailable.'}
+                        )
                     if product.stock < qty:
-                        return Response({"detail": f"Insufficient stock for {product.name}. Available: {product.stock}"}, status=status.HTTP_400_BAD_REQUEST)
-                    
-                    # Calculate price
+                        raise serializers.ValidationError(
+                            {'detail': f'Insufficient stock for {product.name}. Available: {product.stock}'}
+                        )
+
                     unit_price = product.price
                     total_amount += unit_price * qty
-                    
-                    # Stage OrderItem and decrement stock
-                    order_items_to_create.append(OrderItem(
-                        product=product,
-                        quantity=qty,
-                        unit_price=unit_price
-                    ))
                     product.stock -= qty
-                    product.save()
+                    product.save(update_fields=['stock', 'updated_at'])
+                    pending_items.append(
+                        OrderItem(product=product, quantity=qty, unit_price=unit_price)
+                    )
 
-                # Create the Order
                 order = Order.objects.create(
                     user=request.user,
                     shipping_address=validated_data['shipping_address'],
-                    total_amount=total_amount
+                    total_amount=total_amount,
                 )
+                for order_item in pending_items:
+                    order_item.order = order
+                OrderItem.objects.bulk_create(pending_items)
 
-                # Bulk create OrderItems
-                for oi in order_items_to_create:
-                    oi.order = order
-                    oi.save()
+            hydrated_order = Order.objects.select_related('user').prefetch_related('items__product').get(
+                pk=order.pk
+            )
+            return Response(OrderSerializer(hydrated_order).data, status=status.HTTP_201_CREATED)
+        except ValidationError:
+            raise
+        except Exception:
+            logger.exception('Unexpected failure creating order for user %s', request.user.pk)
+            return Response(
+                {'detail': 'Unable to process order right now.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
 
-                return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)
-        except Product.DoesNotExist:
-            return Response({"detail": "One or more products not found."}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as e:
-            return Response({"detail": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-    @action(detail=True, methods=['post'], permission_classes=[IsAdminRole])
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, IsAdminRole])
     def mark_paid(self, request, pk=None):
         order = self.get_object()
         order.payment_status = 'PAID'
-        order.save()
+        order.save(update_fields=['payment_status', 'updated_at'])
         return Response({'status': 'Order marked as PAID.'})

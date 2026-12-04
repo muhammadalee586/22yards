@@ -1,20 +1,22 @@
-from django.core.management.base import BaseCommand
+from decimal import Decimal
+
 from django.contrib.auth import get_user_model
+from django.core.management.base import BaseCommand
+
+from bookings.models import Review
 from courts.models import Court
 from shop.models import Category, Product
-from bookings.models import Review
-from decimal import Decimal
 
 User = get_user_model()
 
+
 class Command(BaseCommand):
-    help = 'Seeds realistic courts, products, and reviews for demonstration and testing'
+    help = 'Seed Pakistani indoor cricket arenas, gear inventory, and sample accounts.'
 
     def handle(self, *args, **options):
-        self.stdout.write("Seeding sample data for 22 Yards...")
+        self.stdout.write('Seeding sample data for 22 Yards...')
 
-        # 1. Get or create owner user
-        owner, _ = User.objects.get_or_create(
+        owner, owner_created = User.objects.get_or_create(
             username='courtowner',
             defaults={
                 'email': 'courtowner@22yards.pk',
@@ -22,14 +24,13 @@ class Command(BaseCommand):
                 'phone_number': '03001234567',
                 'first_name': 'Wasim',
                 'last_name': 'Akram',
-            }
+            },
         )
-        if not owner.has_usable_password():
+        if owner_created or not owner.password or not owner.has_usable_password():
             owner.set_password('admin123')
             owner.save()
 
-        # Player user
-        player, _ = User.objects.get_or_create(
+        player, player_created = User.objects.get_or_create(
             username='player2',
             defaults={
                 'email': 'player2@22yards.pk',
@@ -37,17 +38,19 @@ class Command(BaseCommand):
                 'phone_number': '03119876543',
                 'first_name': 'Babar',
                 'last_name': 'Azam',
-            }
+            },
         )
-        if not player.has_usable_password():
+        if player_created or not player.password or not player.has_usable_password():
             player.set_password('admin123')
             player.save()
 
-        # 2. Courts
         courts_data = [
             {
                 'name': 'National Arena Indoor Cricket',
-                'description': 'Premium climate-controlled indoor cricket court featuring professional grade AstroTurf, automated bowling machine, high-lux LED lighting, and pavilion seating.',
+                'description': (
+                    'Climate-controlled indoor cricket court featuring tournament-grade AstroTurf, '
+                    'automated bowling machine, high-lux LED lighting, and pavilion seating.'
+                ),
                 'address': 'Plot 42, Block 5, Clifton',
                 'city': 'Karachi',
                 'price_per_hour': Decimal('3500.00'),
@@ -56,12 +59,15 @@ class Command(BaseCommand):
                 'turf_type': 'ASTROTURF',
                 'has_ac': True,
                 'has_parking': True,
-                'average_rating': Decimal('4.9'),
+                'average_rating': Decimal('4.90'),
                 'total_reviews': 12,
             },
             {
                 'name': 'Gaddafi SuperTurf Arena',
-                'description': 'Tournament-standard indoor cricket pitch with spring carpet underlay, digital scoreboard, speed radar guns, and spacious dugout for 20 players.',
+                'description': (
+                    'Tournament-standard indoor cricket pitch with spring carpet underlay, '
+                    'digital scoreboard, speed radar guns, and dugout seating for 20 players.'
+                ),
                 'address': 'Main Boulevard, Gulberg III',
                 'city': 'Lahore',
                 'price_per_hour': Decimal('3000.00'),
@@ -70,12 +76,15 @@ class Command(BaseCommand):
                 'turf_type': 'CARPET',
                 'has_ac': True,
                 'has_parking': True,
-                'average_rating': Decimal('4.8'),
+                'average_rating': Decimal('4.80'),
                 'total_reviews': 8,
             },
             {
                 'name': 'Rawal Pitch & Strike Arena',
-                'description': 'Popular floodlit indoor turf offering pristine bounce, side nets for bowling drills, spectator stands, and on-site refreshment zone.',
+                'description': (
+                    'Floodlit indoor turf offering true bounce, side nets for bowling drills, '
+                    'spectator stands, and on-site refreshment zone.'
+                ),
                 'address': 'Sector F-10/3, Street 14',
                 'city': 'Islamabad',
                 'price_per_hour': Decimal('2800.00'),
@@ -84,12 +93,15 @@ class Command(BaseCommand):
                 'turf_type': 'ASTROTURF',
                 'has_ac': False,
                 'has_parking': True,
-                'average_rating': Decimal('4.7'),
+                'average_rating': Decimal('4.70'),
                 'total_reviews': 5,
             },
             {
                 'name': 'Defence Champions Indoor Club',
-                'description': 'Acoustic-damped indoor cricket venue designed for tape-ball and hard-ball leagues. Includes full HD match recording system and lounge.',
+                'description': (
+                    'Acoustic-damped indoor cricket venue built for tape-ball and hard-ball leagues '
+                    'with HD match recording and player lounge access.'
+                ),
                 'address': 'Phase 6, DHA',
                 'city': 'Karachi',
                 'price_per_hour': Decimal('4000.00'),
@@ -98,14 +110,14 @@ class Command(BaseCommand):
                 'turf_type': 'ASTROTURF',
                 'has_ac': True,
                 'has_parking': True,
-                'average_rating': Decimal('5.0'),
+                'average_rating': Decimal('5.00'),
                 'total_reviews': 19,
             },
         ]
 
         created_courts = []
         for cd in courts_data:
-            court, created = Court.objects.get_or_create(
+            court, _ = Court.objects.get_or_create(
                 name=cd['name'],
                 defaults={
                     'owner': owner,
@@ -120,43 +132,42 @@ class Command(BaseCommand):
                     'has_parking': cd['has_parking'],
                     'average_rating': cd['average_rating'],
                     'total_reviews': cd['total_reviews'],
-                }
+                },
             )
             created_courts.append(court)
 
-        # 3. Sample Reviews
         if created_courts:
-            c1 = created_courts[0]
             Review.objects.get_or_create(
                 user=player,
-                court=c1,
+                court=created_courts[0],
                 defaults={
                     'rating': 5,
-                    'comment': 'Best turf in Karachi! The lighting is immaculate, no blind spots under the high ceiling, and the AC makes summer matches super comfortable.'
-                }
+                    'comment': (
+                        'Best turf in Karachi. The lighting has zero blind spots under the high '
+                        'ceiling and the AC keeps evening matches comfortable.'
+                    ),
+                },
             )
 
-        # 4. Shop Categories
-        cats = [
+        categories = [
             ('Bats', 'cricket-bats', 'Grade 1 English and Kashmir willow cricket bats'),
-            ('Balls', 'cricket-balls', 'High quality leather, seam, and heavy tape balls'),
+            ('Balls', 'cricket-balls', 'Leather, seam, and weighted tape cricket balls'),
             ('Protective Gear', 'protective-gear', 'Helmets, pads, batting gloves, and thigh guards'),
-            ('Accessories', 'cricket-accessories', 'Grip cones, bat mallet, kit bags, and sweatbands'),
+            ('Accessories', 'cricket-accessories', 'Grip cones, knocking mallets, and kit bags'),
         ]
         created_cats = {}
-        for name, slug, desc in cats:
+        for name, slug, desc in categories:
             cat, _ = Category.objects.get_or_create(
                 slug=slug,
-                defaults={'name': name, 'description': desc}
+                defaults={'name': name, 'description': desc},
             )
             created_cats[slug] = cat
 
-        # 5. Products
         products_data = [
             {
                 'category': created_cats['cricket-bats'],
                 'name': 'Kookaburra Ghost Pro English Willow Bat',
-                'description': 'Balanced pick-up, massive sweet spot, 8–10 straight grains. Pre-knocked and ready for league play.',
+                'description': 'Balanced pick-up, generous sweet spot, 8-10 straight grains, pre-knocked.',
                 'price': Decimal('28500.00'),
                 'stock': 12,
                 'is_featured': True,
@@ -165,7 +176,7 @@ class Command(BaseCommand):
             {
                 'category': created_cats['cricket-bats'],
                 'name': 'CA Plus 15000 7-Star Player Edition',
-                'description': 'Lightweight scoop profile with maximum wood in hitting area. Ideal for fast-paced T20 indoor and outdoor cricket.',
+                'description': 'Lightweight scoop profile built for fast indoor T20 and tape-ball fixtures.',
                 'price': Decimal('32000.00'),
                 'stock': 8,
                 'is_featured': True,
@@ -174,7 +185,7 @@ class Command(BaseCommand):
             {
                 'category': created_cats['cricket-balls'],
                 'name': 'SG Club Four-Piece Leather Ball (Box of 6)',
-                'description': 'Top grade alum tanned leather with durable pronounced seam. Excellent shape retention on indoor turf surfaces.',
+                'description': 'Alum-tanned leather with pronounced seam and lasting indoor turf durability.',
                 'price': Decimal('5400.00'),
                 'stock': 35,
                 'is_featured': False,
@@ -183,7 +194,7 @@ class Command(BaseCommand):
             {
                 'category': created_cats['protective-gear'],
                 'name': 'Shrey Master Class Air Titanium Helmet',
-                'description': 'Ultralight titanium grille, high impact ABS outer shell, extended back protection, and micro-ventilation.',
+                'description': 'Ultralight titanium grille, high-impact ABS shell, and micro-ventilation.',
                 'price': Decimal('16500.00'),
                 'stock': 15,
                 'is_featured': True,
@@ -192,7 +203,7 @@ class Command(BaseCommand):
             {
                 'category': created_cats['protective-gear'],
                 'name': 'Gray-Nicolls Shockwave Pro Batting Gloves',
-                'description': 'Multi-flex ergonomic finger splits with shark tooth high-density foam for premium finger impact absorption.',
+                'description': 'Ergonomic multi-flex finger splits with high-density impact foam.',
                 'price': Decimal('7200.00'),
                 'stock': 20,
                 'is_featured': False,
@@ -201,7 +212,7 @@ class Command(BaseCommand):
             {
                 'category': created_cats['cricket-accessories'],
                 'name': '22 Yards Pro Duffle Cricket Kit Bag',
-                'description': 'Heavy duty water-resistant 1000D Cordura bag with dedicated bat sleeves, insulated cooler pocket, and footwear compartment.',
+                'description': 'Water-resistant 1000D Cordura kit bag with dual bat sleeves and shoe compartment.',
                 'price': Decimal('8900.00'),
                 'stock': 25,
                 'is_featured': True,
@@ -219,7 +230,7 @@ class Command(BaseCommand):
                     'stock': pd['stock'],
                     'is_featured': pd['is_featured'],
                     'is_available': pd['is_available'],
-                }
+                },
             )
 
-        self.stdout.write(self.style.SUCCESS("Successfully seeded sample courts, products, and reviews!"))
+        self.stdout.write(self.style.SUCCESS('Successfully seeded sample courts, products, and reviews.'))

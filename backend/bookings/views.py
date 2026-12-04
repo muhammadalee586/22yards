@@ -1,23 +1,38 @@
-from rest_framework import viewsets, status
-from rest_framework.response import Response
+from datetime import datetime, timedelta
+from decimal import Decimal
+
 from django.db import transaction
-from django.db.models import Q, Avg, Count
+from django.db.models import Avg, Count, Q
+from django.utils import timezone
+from rest_framework import serializers, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+
+from core.permissions import IsAdminRole, IsAuthorOrAdmin, IsObjectOwnerOrAdmin
+from courts.models import Court
+
 from .models import Booking, Review
 from .serializers import BookingSerializer, ReviewSerializer
-from rest_framework.permissions import IsAuthenticated, AllowAny
-from core.permissions import IsObjectOwnerOrAdmin, IsAdminRole
-from rest_framework import serializers
-from rest_framework.decorators import action
-from decimal import Decimal
-from datetime import datetime
+
 
 class BookingViewSet(viewsets.ModelViewSet):
-    """
-    Handles court bookings, pricing calculations, and conflict checks.
-    """
-    queryset = Booking.objects.all()
+    """Manage court bookings, pricing, row-locked conflict checks, and transitions."""
+
+    queryset = Booking.objects.select_related('user', 'court', 'court__owner').prefetch_related('court__images')
     serializer_class = BookingSerializer
-    permission_classes = [IsAuthenticated]
+
+    @property
+    def throttle_scope(self):
+        return 'booking' if getattr(self, 'action', None) == 'create' else None
+
+    def get_permissions(self):
+        if self.action in ['retrieve', 'cancel']:
+            return [IsAuthenticated(), IsObjectOwnerOrAdmin()]
+        if self.action in ['update', 'partial_update', 'destroy']:
+            return [IsAuthenticated(), IsAdminRole()]
+        return [IsAuthenticated()]
 
     def get_queryset(self):
         user = self.request.user
@@ -25,28 +40,22 @@ class BookingViewSet(viewsets.ModelViewSet):
             return Booking.objects.none()
 
         view_type = self.request.query_params.get('view', 'all')
-        now_date = datetime.now().date()
+        now_date = timezone.localtime(timezone.now()).date()
 
-        # Base queryset based on role
+        base_qs = Booking.objects.select_related('user', 'court', 'court__owner').prefetch_related('court__images')
+
         if getattr(user, 'role', None) == 'ADMIN':
-            qs = Booking.objects.all()
+            qs = base_qs
         elif getattr(user, 'role', None) == 'OWNER':
-            qs = Booking.objects.filter(Q(court__owner=user) | Q(user=user)).distinct()
+            qs = base_qs.filter(Q(court__owner=user) | Q(user=user)).distinct()
         else:
-            qs = Booking.objects.filter(user=user)
+            qs = base_qs.filter(user=user)
 
         if view_type == 'upcoming':
-            # upcoming = (Confirmed/Pending) AND (Date >= today)
-            return qs.filter(
-                status__in=['CONFIRMED', 'PENDING'],
-                date__gte=now_date
-            )
+            return qs.filter(status__in=['CONFIRMED', 'PENDING'], date__gte=now_date)
 
         if view_type == 'history':
-            # history = (Completed/Cancelled) OR (Date < today)
-            return qs.filter(
-                Q(status__in=['COMPLETED', 'CANCELLED']) | Q(date__lt=now_date)
-            )
+            return qs.filter(Q(status__in=['COMPLETED', 'CANCELLED']) | Q(date__lt=now_date))
 
         return qs
 
@@ -56,105 +65,113 @@ class BookingViewSet(viewsets.ModelViewSet):
         end = serializer.validated_data['end_time']
         booking_date = serializer.validated_data['date']
         end_date = serializer.validated_data.get('end_date') or booking_date
+        advance_payment = serializer.validated_data.get('advance_payment', Decimal('0.00'))
 
-        # Auto-adjust overnight end_date if end_time <= start_time
-        from datetime import timedelta
         if end <= start and end_date == booking_date:
             end_date = booking_date + timedelta(days=1)
 
-        # Check operating days (for overnight post-midnight slots, session began previous evening)
         is_overnight = court.closing_time <= court.opening_time
         if is_overnight and start < court.closing_time:
             session_date = booking_date - timedelta(days=1)
         else:
             session_date = booking_date
 
-        day_abbr = session_date.strftime('%a')[:3].upper() # e.g. MON, TUE, WED, THU, FRI, SAT, SUN
+        day_abbr = session_date.strftime('%a')[:3].upper()
         court_days = court.operating_days or ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
         if day_abbr not in court_days:
             raise serializers.ValidationError(f"This court is closed on {session_date.strftime('%A')}s.")
 
-        # 1. Calculate total price
         start_dt = datetime.combine(booking_date, start)
         end_dt = datetime.combine(end_date, end)
-        duration_seconds = (end_dt - start_dt).total_seconds()
-        hours = Decimal(duration_seconds) / Decimal(3600)
-        total_price = (hours * court.price_per_hour).quantize(Decimal('0.01'))
+        hours = Decimal((end_dt - start_dt).total_seconds()) / Decimal(3600)
 
         with transaction.atomic():
-            # Lock court row to prevent race conditions
-            court_locked = court.__class__.objects.select_for_update().get(pk=court.pk)
+            # Lock the parent court and candidate window to serialize concurrent bookings.
+            court_locked = Court.objects.select_for_update().get(pk=court.pk)
+            total_price = (hours * court_locked.price_per_hour).quantize(Decimal('0.01'))
 
-            # 2. Conflict check (excluding cancelled bookings)
-            # A conflict exists if any booking overlaps on start_date or end_date
+            if advance_payment < 0 or advance_payment > total_price:
+                raise serializers.ValidationError(
+                    {'advance_payment': 'Advance payment must be between 0 and total price.'}
+                )
 
-            conflicts = Booking.objects.filter(
-                court=court_locked
-            ).exclude(status='CANCELLED')
+            window_dates = [booking_date - timedelta(days=1), booking_date, end_date]
+            conflicts = (
+                Booking.objects.select_for_update()
+                .filter(court=court_locked)
+                .filter(Q(date__in=window_dates) | Q(end_date__in=[booking_date, end_date]))
+                .exclude(status='CANCELLED')
+            )
 
-            has_overlap = False
-            for b in conflicts:
-                # Use the actual timestamps for comparison
-                b_start = datetime.combine(b.date, b.start_time)
-                b_end = datetime.combine(b.end_date or b.date, b.end_time)
-
+            for existing in conflicts:
+                b_start = datetime.combine(existing.date, existing.start_time)
+                b_end = datetime.combine(existing.end_date or existing.date, existing.end_time)
                 if start_dt < b_end and b_start < end_dt:
-                    has_overlap = True
-                    break
-
-            if has_overlap:
-                raise serializers.ValidationError("This time slot is already booked.")
+                    raise serializers.ValidationError('This time slot is already booked.')
 
             serializer.save(
                 user=self.request.user,
                 total_price=total_price,
-                end_date=end_date
+                end_date=end_date,
             )
 
-    @action(detail=True, methods=['post'], permission_classes=[IsObjectOwnerOrAdmin])
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, IsObjectOwnerOrAdmin])
     def cancel(self, request, pk=None):
         booking = self.get_object()
-        if booking.status == 'CANCELLED':
-            return Response({"detail": "Booking is already cancelled."}, status=status.HTTP_400_BAD_REQUEST)
-        if booking.status == 'COMPLETED':
-            return Response({"detail": "Cannot cancel a completed booking."}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # Check if it hasn't started yet
-        from django.utils import timezone
-        local_now = timezone.localtime(timezone.now())
-        today = local_now.date()
-        now_time = local_now.time()
-        if booking.date < today or (booking.date == today and booking.start_time <= now_time):
-            return Response({"detail": "Cannot cancel a booking that has already started or passed."}, status=status.HTTP_400_BAD_REQUEST)
-        
-        booking.status = 'CANCELLED'
-        booking.save()
-        return Response({'status': 'Booking cancelled successfully.', 'booking_status': booking.status})
+        with transaction.atomic():
+            locked = Booking.objects.select_for_update().select_related('court', 'court__owner', 'user').get(
+                pk=booking.pk
+            )
+            if locked.status == 'CANCELLED':
+                return Response({'detail': 'Booking is already cancelled.'}, status=status.HTTP_400_BAD_REQUEST)
+            if locked.status == 'COMPLETED':
+                return Response({'detail': 'Cannot cancel a completed booking.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            local_now = timezone.localtime(timezone.now())
+            today = local_now.date()
+            if locked.date < today or (locked.date == today and locked.start_time <= local_now.time()):
+                return Response(
+                    {'detail': 'Cannot cancel a booking that has already started or passed.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            locked.status = 'CANCELLED'
+            locked.save(update_fields=['status', 'updated_at'])
+            return Response({'status': 'Booking cancelled successfully.', 'booking_status': locked.status})
 
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
     def complete(self, request, pk=None):
-        # Special case: allow court owner to complete their own court's booking
         booking = self.get_object()
         user = request.user
         is_owner = getattr(user, 'role', None) == 'OWNER' and booking.court.owner == user
         is_admin = getattr(user, 'role', None) == 'ADMIN'
 
         if not (is_owner or is_admin):
-            return Response({"detail": "Not authorized to complete this booking."}, status=status.HTTP_403_FORBIDDEN)
+            return Response(
+                {'detail': 'Not authorized to complete this booking.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
-        booking.status = 'COMPLETED'
-        booking.save()
-        return Response({'status': 'Booking marked as COMPLETED.'})
+        with transaction.atomic():
+            locked = Booking.objects.select_for_update().get(pk=booking.pk)
+            if locked.status == 'COMPLETED':
+                return Response({'detail': 'Booking is already completed.'}, status=status.HTTP_400_BAD_REQUEST)
+            if locked.status == 'CANCELLED':
+                return Response({'detail': 'Cannot complete a cancelled booking.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            locked.status = 'COMPLETED'
+            locked.save(update_fields=['status', 'updated_at'])
+            return Response({'status': 'Booking marked as COMPLETED.'})
+
 
 class ReviewViewSet(viewsets.ModelViewSet):
-    """
-    Allows verified users to rate and review courts.
-    """
-    queryset = Review.objects.all()
+    """Manage verified court reviews with atomic rating recalculation."""
+
+    queryset = Review.objects.select_related('user', 'court').order_by('-created_at')
     serializer_class = ReviewSerializer
-    
+
     def get_queryset(self):
-        queryset = Review.objects.all().order_by('-created_at')
+        queryset = Review.objects.select_related('user', 'court').order_by('-created_at')
         court_id = self.request.query_params.get('court')
         if court_id:
             queryset = queryset.filter(court_id=court_id)
@@ -162,30 +179,50 @@ class ReviewViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         if self.action in ['update', 'partial_update', 'destroy']:
-            return [IsObjectOwnerOrAdmin()]
+            return [IsAuthenticated(), IsAuthorOrAdmin()]
         if self.action == 'create':
             return [IsAuthenticated()]
         return [AllowAny()]
 
+    @staticmethod
+    def _recalculate_court_rating(court: Court) -> None:
+        stats = Review.objects.filter(court=court).aggregate(avg=Avg('rating'), cnt=Count('id'))
+        court.average_rating = stats['avg'] or Decimal('0.00')
+        court.total_reviews = stats['cnt'] or 0
+        court.save(update_fields=['average_rating', 'total_reviews'])
+
     def perform_create(self, serializer):
         court = serializer.validated_data['court']
+
+        if court.owner == self.request.user:
+            raise PermissionDenied('Court owners cannot review their own venue.')
+
+        if Review.objects.filter(user=self.request.user, court=court).exists():
+            raise serializers.ValidationError({'detail': 'You have already submitted a review for this court.'})
+
         has_booked = Booking.objects.filter(
             user=self.request.user,
             court=court,
-            status='COMPLETED'
+            status='COMPLETED',
         ).exists()
 
         if not has_booked:
-            from rest_framework.exceptions import PermissionDenied
-            raise PermissionDenied("You can only review a court after completing a booking.")
+            raise PermissionDenied('You can only review a court after completing a booking.')
 
-        review = serializer.save(user=self.request.user)
-        
-        # Recalculate court ratings
-        stats = Review.objects.filter(court=court).aggregate(
-            avg=Avg('rating'),
-            cnt=Count('id')
-        )
-        court.average_rating = stats['avg'] or 0.00
-        court.total_reviews = stats['cnt'] or 0
-        court.save()
+        with transaction.atomic():
+            locked_court = Court.objects.select_for_update().get(pk=court.pk)
+            serializer.save(user=self.request.user)
+            self._recalculate_court_rating(locked_court)
+
+    def perform_update(self, serializer):
+        with transaction.atomic():
+            review = serializer.save()
+            locked_court = Court.objects.select_for_update().get(pk=review.court_id)
+            self._recalculate_court_rating(locked_court)
+
+    def perform_destroy(self, instance):
+        court_id = instance.court_id
+        with transaction.atomic():
+            locked_court = Court.objects.select_for_update().get(pk=court_id)
+            instance.delete()
+            self._recalculate_court_rating(locked_court)
