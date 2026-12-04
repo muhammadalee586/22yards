@@ -1,6 +1,10 @@
 # 22 Yards — Indoor Cricket Booking & Pro-Shop Platform
 
-Full-stack indoor cricket venue booking and cricket equipment commerce platform built with **Next.js 16.5 (React 19, TypeScript, Tailwind CSS v4)**, **Django 5 / Django REST Framework**, **Gunicorn**, **MySQL 8.0**, and **Nginx**.
+Full-stack indoor cricket venue booking and cricket equipment commerce platform built with **Next.js 16.5 (React 19, TypeScript, Tailwind CSS v4)**, **Django 5 / Django REST Framework**, **Gunicorn**, **Neon PostgreSQL / MySQL 8.0**, and **Nginx**.
+
+> **Live Deployment**
+> - **Web Application (Next.js 16.5 on Vercel):** https://22yards-seven.vercel.app
+> - **REST API Healthcheck (Django 5 DRF + Neon PostgreSQL on Vercel):** https://22yards-api-ten.vercel.app/api/health/
 
 ---
 
@@ -109,9 +113,13 @@ npm run build
 
 ---
 
-## Production Deployment (Docker + Gunicorn + Nginx)
+## Production Deployment & Topologies
 
-Configure the root environment before launching the container stack:
+### Dual Production Topologies
+- **Serverless Cloud Topology (Active Live Demo):** Vercel Edge/Node (Next.js 16.5 native adapter when `VERCEL=1`) + Vercel Python WSGI (`core.wsgi:application`, `CONN_MAX_AGE=0`) + Neon Serverless PostgreSQL (`DATABASE_URL`, `sslmode=require`, `conn_health_checks=True`).
+- **Self-Hosted Container Topology:** `docker compose up --build -d` running Nginx `least_conn` gateway + Next.js Standalone (`node server.js`) + Gunicorn (`27.0.1`) + MySQL 8.0.
+
+Configure the root environment before launching the self-hosted container stack:
 ```bash
 cp .env.example .env
 # Update SECRET_KEY, DB_PASSWORD, DB_ROOT_PASSWORD, ALLOWED_HOSTS, CORS_ALLOWED_ORIGINS, CSRF_TRUSTED_ORIGINS
