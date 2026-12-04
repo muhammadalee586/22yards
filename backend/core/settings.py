@@ -18,6 +18,7 @@ def _csv_env(name: str, default: str) -> list[str]:
 
 
 DEBUG = os.getenv('DEBUG', 'False') == 'True'
+IS_VERCEL = os.getenv('VERCEL') == '1'
 
 SECRET_KEY = os.getenv('SECRET_KEY')
 if not SECRET_KEY:
@@ -26,7 +27,8 @@ if not SECRET_KEY:
     else:
         raise ImproperlyConfigured('The SECRET_KEY environment variable must be set in production.')
 
-ALLOWED_HOSTS = _csv_env('ALLOWED_HOSTS', 'localhost,127.0.0.1')
+_default_hosts = 'localhost,127.0.0.1,.vercel.app' if IS_VERCEL else 'localhost,127.0.0.1'
+ALLOWED_HOSTS = _csv_env('ALLOWED_HOSTS', _default_hosts)
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -139,16 +141,23 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'core.wsgi.application'
 
-if os.getenv('DATABASE_URL'):
-    DATABASES = {
-        'default': dj_database_url.config(conn_max_age=600, ssl_require=True),
-    }
-elif os.getenv('DJANGO_TEST_SQLITE') == '1':
+database_url = os.getenv('DATABASE_URL', '').strip()
+
+if os.getenv('DJANGO_TEST_SQLITE') == '1':
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
             'NAME': BASE_DIR / 'db.sqlite3',
         }
+    }
+elif database_url:
+    DATABASES = {
+        'default': dj_database_url.parse(
+            database_url,
+            conn_max_age=0 if IS_VERCEL else 600,
+            conn_health_checks=True,
+            ssl_require=True,
+        ),
     }
 else:
     DATABASES = {

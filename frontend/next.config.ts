@@ -20,6 +20,11 @@ const remotePatterns: RemotePattern[] = [
     hostname: "*.onrender.com",
     pathname: "/media/**",
   },
+  {
+    protocol: "https",
+    hostname: "*.vercel.app",
+    pathname: "/media/**",
+  },
 ];
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL;

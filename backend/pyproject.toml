@@ -1,0 +1,5 @@
+[tool.vercel]
+entrypoint = "core.wsgi:application"
+
+[tool.vercel.scripts]
+build = "python vercel_build.py"
