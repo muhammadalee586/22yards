@@ -5,8 +5,12 @@ import { useRouter } from 'next/navigation';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useUndoStore } from '@/store/useUndoStore';
 import apiClient, { extractApiError, fetchAllPages } from '@/lib/apiClient';
-import { Booking, Court, Order, OwnerStatsData } from '@/types';
+import { Booking, Order, OwnerStatsData } from '@/types';
 import { formatPKR, formatSlotRange } from '@/lib/format';
+import {
+  canPlayerCancelBookingPkt,
+  isBookingInsideCancelLockPkt,
+} from '@/lib/slots';
 import { toast } from '@/store/useToastStore';
 import {
   LayoutDashboard,
@@ -16,28 +20,25 @@ import {
   Zap,
   LogOut,
   XCircle,
+  Lock,
   User as UserIcon,
   Mail,
   Phone,
   Package,
+  MapPin,
 } from 'lucide-react';
 import Link from 'next/link';
 import RequireAuth from '@/components/auth/RequireAuth';
 import WeatherWidget from '@/components/dashboard/WeatherWidget';
 import UserStats from '@/components/dashboard/UserStats';
 import OwnerStats from '@/components/dashboard/OwnerStats';
+import ConfirmModal from '@/components/ui/ConfirmModal';
 import { EmptyState, InlineErrorState, SkeletonBlock } from '@/components/ui/StatePrimitives';
 
 interface DashboardData {
   bookings: Booking[];
   orders: Order[];
   ownerStats?: OwnerStatsData;
-}
-
-function isBookingFutureOrActive(booking: Booking): boolean {
-  const start = new Date(`${booking.date}T${booking.start_time}`);
-  if (Number.isNaN(start.getTime())) return true;
-  return start.getTime() > Date.now();
 }
 
 function DashboardContent() {
@@ -48,6 +49,8 @@ function DashboardContent() {
   const [fetchError, setFetchError] = useState('');
   const [retryKey, setRetryKey] = useState(0);
   const [pendingCancelIds, setPendingCancelIds] = useState<number[]>([]);
+  const [cancelOrderTarget, setCancelOrderTarget] = useState<Order | null>(null);
+  const [cancelOrderLoading, setCancelOrderLoading] = useState(false);
   const [activityView, setActivityView] = useState<'upcoming' | 'history' | 'orders'>('upcoming');
 
   const [userData, setUserData] = useState<DashboardData>({
@@ -77,13 +80,14 @@ function DashboardContent() {
         setLoading(true);
         setFetchError('');
         const bookingEndpoint =
-          activityView === 'orders' ? '/bookings/?view=upcoming' : `/bookings/?view=${activityView}`;
+          activityView === 'orders'
+            ? '/bookings/?scope=personal&view=upcoming'
+            : `/bookings/?scope=personal&view=${activityView}`;
 
-        const [bookingsRes, ordersRes, allCourts, allBookings] = await Promise.all([
+        const [bookingsRes, ordersRes, ownerBookings] = await Promise.all([
           apiClient.get(bookingEndpoint),
           apiClient.get('/orders/'),
-          isElevated ? fetchAllPages<Court>('/courts/') : Promise.resolve([] as Court[]),
-          isElevated ? fetchAllPages<Booking>('/bookings/') : Promise.resolve([] as Booking[]),
+          isElevated ? fetchAllPages<Booking>('/bookings/?scope=owner') : Promise.resolve([] as Booking[]),
         ]);
 
         if (ignore) return;
@@ -93,29 +97,15 @@ function DashboardContent() {
 
         let ownerStats: OwnerStatsData | undefined;
         if (isElevated) {
-          const scopedCourts =
-            user.role === 'ADMIN'
-              ? allCourts
-              : allCourts.filter((c) => c.owner === user.id || c.owner_name === user.username);
-          const scopedCourtIds = new Set(scopedCourts.map((c) => c.id));
-          const scopedBookings =
-            user.role === 'ADMIN'
-              ? allBookings
-              : allBookings.filter(
-                  (b) =>
-                    scopedCourtIds.has(b.court) ||
-                    (b.court_details ? scopedCourtIds.has(b.court_details.id) : false)
-                );
-
-          const revenue = scopedBookings.reduce(
+          const revenue = ownerBookings.reduce(
             (acc, b) => (b.status !== 'CANCELLED' ? acc + (parseFloat(b.total_price) || 0) : acc),
             0
           );
           ownerStats = {
             revenue,
-            totalBookings: scopedBookings.length,
-            pendingRequests: scopedBookings.filter(
-              (b) => b.status === 'PENDING' || b.payment_status === 'PENDING'
+            totalBookings: ownerBookings.length,
+            unsettledPayments: ownerBookings.filter(
+              (b) => b.status !== 'CANCELLED' && b.payment_status === 'PENDING'
             ).length,
           };
         }
@@ -160,7 +150,18 @@ function DashboardContent() {
           setUserData((prev) => ({
             ...prev,
             bookings: prev.bookings.map((b) =>
-              b.id === booking.id ? { ...b, status: 'CANCELLED' } : b
+              b.id === booking.id
+                ? {
+                    ...b,
+                    status: 'CANCELLED',
+                    payment_status:
+                      b.payment_status === 'PAID' ||
+                      b.payment_status === 'COMPLETED' ||
+                      b.payment_status === 'PARTIAL'
+                        ? 'REFUNDED'
+                        : 'CANCELLED',
+                  }
+                : b
             ),
           }));
           toast.success('Booking cancelled.');
@@ -171,6 +172,36 @@ function DashboardContent() {
         }
       },
     });
+  };
+
+  const confirmCancelOrder = async () => {
+    if (!cancelOrderTarget) return;
+    setCancelOrderLoading(true);
+    try {
+      const res = await apiClient.post(`/orders/${cancelOrderTarget.id}/cancel/`);
+      const updatedOrder: Order | undefined = res.data;
+      setUserData((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) =>
+          o.id === cancelOrderTarget.id
+            ? {
+                ...o,
+                ...(updatedOrder || {}),
+                status: updatedOrder?.status ?? 'CANCELLED',
+                payment_status:
+                  updatedOrder?.payment_status ??
+                  (o.payment_status === 'PAID' ? 'REFUNDED' : 'CANCELLED'),
+              }
+            : o
+        ),
+      }));
+      toast.success(`Order #${cancelOrderTarget.id} cancelled and stock restored.`);
+      setCancelOrderTarget(null);
+    } catch (err: unknown) {
+      toast.error(extractApiError(err, 'Could not cancel order.'));
+    } finally {
+      setCancelOrderLoading(false);
+    }
   };
 
   if (loading) {
@@ -207,6 +238,18 @@ function DashboardContent() {
 
   return (
     <div className="min-h-screen bg-studio-ground">
+      <ConfirmModal
+        isOpen={Boolean(cancelOrderTarget)}
+        title="Cancel Gear Order"
+        description={`Cancel Order #${cancelOrderTarget?.id ?? ''}? All reserved items will be returned to pro shop stock immediately.`}
+        confirmLabel="Cancel Order"
+        cancelLabel="Keep Order"
+        variant="danger"
+        loading={cancelOrderLoading}
+        onConfirm={confirmCancelOrder}
+        onCancel={() => setCancelOrderTarget(null)}
+      />
+
       <div className="container mx-auto max-w-6xl px-4 py-8">
         <header className="mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
@@ -330,7 +373,7 @@ function DashboardContent() {
                 <OwnerStats
                   revenue={userData.ownerStats?.revenue ?? 0}
                   totalBookings={userData.ownerStats?.totalBookings ?? 0}
-                  pendingRequests={userData.ownerStats?.pendingRequests ?? 0}
+                  unsettledPayments={userData.ownerStats?.unsettledPayments ?? 0}
                 />
               ) : (
                 <UserStats bookings={userData.bookings} orders={userData.orders} />
@@ -393,53 +436,92 @@ function DashboardContent() {
                         className="bg-studio-ground/40"
                       />
                     ) : (
-                      userData.orders.map((order) => (
-                        <div
-                          key={order.id}
-                          className="p-4 bg-studio-ground border border-studio-border rounded-xl space-y-2.5"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2.5">
-                              <div className="p-2 bg-studio-muted border border-studio-border text-turf-text rounded-lg">
-                                <Package size={16} aria-hidden="true" />
+                      userData.orders.map((order) => {
+                        const orderStatus = order.status ?? 'PENDING';
+                        const isPickup = order.fulfillment_type === 'PICKUP';
+                        const canCancelOrder = orderStatus === 'PENDING';
+
+                        return (
+                          <div
+                            key={order.id}
+                            className="p-4 bg-studio-ground border border-studio-border rounded-xl space-y-2.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2.5">
+                                <div className="p-2 bg-studio-muted border border-studio-border text-turf-text rounded-lg">
+                                  <Package size={16} aria-hidden="true" />
+                                </div>
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <p className="font-bold text-sm text-studio-ink tabular-nums">
+                                      Order #{order.id}
+                                    </p>
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-studio-muted border border-studio-border text-[10px] font-bold text-studio-secondary">
+                                      <MapPin size={10} aria-hidden="true" />
+                                      <span>
+                                        {isPickup
+                                          ? `Arena Pickup · ${order.pickup_court_name || 'Counter'}`
+                                          : 'Home Delivery'}
+                                      </span>
+                                    </span>
+                                  </div>
+                                  <p className="text-xs text-studio-subtle tabular-nums mt-0.5">
+                                    {order.created_at ? order.created_at.slice(0, 10) : ''} · {order.total_items} item{order.total_items === 1 ? '' : 's'}
+                                  </p>
+                                </div>
                               </div>
-                              <div>
-                                <p className="font-bold text-sm text-studio-ink tabular-nums">
-                                  Order #{order.id}
-                                </p>
-                                <p className="text-xs text-studio-subtle tabular-nums">
-                                  {order.created_at ? order.created_at.slice(0, 10) : ''} · {order.total_items} item{order.total_items === 1 ? '' : 's'}
-                                </p>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2.5">
-                              <span className="text-sm font-extrabold text-studio-ink tabular-nums">
-                                {formatPKR(order.total_amount)}
-                              </span>
-                              <span
-                                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider border ${
-                                  order.payment_status === 'PAID'
-                                    ? 'bg-turf-lime/15 text-turf-text border-turf-lime/35'
-                                    : order.payment_status === 'FAILED'
-                                    ? 'bg-studio-danger/10 text-studio-danger border-studio-danger/30'
-                                    : 'bg-studio-warning/10 text-studio-warning border-studio-warning/30'
-                                }`}
-                              >
-                                {order.payment_status}
-                              </span>
-                            </div>
-                          </div>
-                          {order.items && order.items.length > 0 && (
-                            <div className="text-xs text-studio-secondary flex flex-wrap gap-x-4 gap-y-1 pt-2 border-t border-studio-border/60">
-                              {order.items.map((item) => (
-                                <span key={item.id} className="tabular-nums">
-                                  {item.product_name} × {item.quantity}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-extrabold text-studio-ink tabular-nums">
+                                  {formatPKR(order.total_amount)}
                                 </span>
-                              ))}
+                                <span
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider border ${
+                                    orderStatus === 'CANCELLED'
+                                      ? 'bg-studio-danger/10 text-studio-danger border-studio-danger/30'
+                                      : orderStatus === 'DELIVERED' || orderStatus === 'CONFIRMED'
+                                      ? 'bg-[#10B981]/15 text-[#047857] dark:text-[#34D399] border-[#10B981]/35'
+                                      : 'bg-studio-muted text-studio-ink border-studio-border'
+                                  }`}
+                                >
+                                  {orderStatus}
+                                </span>
+                                <span
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider border ${
+                                    order.payment_status === 'PAID'
+                                      ? 'bg-[#10B981]/15 text-[#047857] dark:text-[#34D399] border-[#10B981]/35'
+                                      : order.payment_status === 'FAILED' ||
+                                        order.payment_status === 'CANCELLED' ||
+                                        order.payment_status === 'REFUNDED'
+                                      ? 'bg-studio-danger/10 text-studio-danger border-studio-danger/30'
+                                      : 'bg-studio-warning/10 text-studio-warning border-studio-warning/30'
+                                  }`}
+                                >
+                                  {order.payment_status}
+                                </span>
+                                {canCancelOrder && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCancelOrderTarget(order)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-studio-muted hover:bg-studio-danger/10 text-studio-secondary hover:text-studio-danger border border-studio-border hover:border-studio-danger/30 text-xs font-bold transition-colors cursor-pointer"
+                                  >
+                                    <XCircle size={13} aria-hidden="true" />
+                                    <span>Cancel Order</span>
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                          )}
-                        </div>
-                      ))
+                            {order.items && order.items.length > 0 && (
+                              <div className="text-xs text-studio-secondary flex flex-wrap gap-x-4 gap-y-1 pt-2 border-t border-studio-border/60">
+                                {order.items.map((item) => (
+                                  <span key={item.id} className="tabular-nums">
+                                    {item.product_name} × {item.quantity}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
                     )}
                   </div>
                 ) : (
@@ -472,10 +554,17 @@ function DashboardContent() {
                       userData.bookings.slice(0, 6).map((booking) => {
                         const isPendingCancel = pendingCancelIds.includes(booking.id);
                         const displayStatus = isPendingCancel ? 'CANCELLING' : booking.status;
+                        const isActiveState =
+                          booking.status === 'CONFIRMED' || booking.status === 'PENDING';
                         const canCancel =
-                          (booking.status === 'CONFIRMED' || booking.status === 'PENDING') &&
-                          isBookingFutureOrActive(booking) &&
+                          isActiveState &&
+                          canPlayerCancelBookingPkt(booking) &&
                           !isPendingCancel;
+                        const isInsideCancelLock =
+                          isActiveState &&
+                          !canCancel &&
+                          !isPendingCancel &&
+                          isBookingInsideCancelLockPkt(booking);
 
                         return (
                           <div
@@ -500,7 +589,7 @@ function DashboardContent() {
                               </div>
                             </div>
 
-                            <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 shrink-0">
                               <span className="text-sm font-extrabold text-studio-ink tabular-nums">
                                 {formatPKR(booking.total_price)}
                               </span>
@@ -508,7 +597,7 @@ function DashboardContent() {
                               <span
                                 className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider border ${
                                   displayStatus === 'CONFIRMED'
-                                    ? 'bg-turf-lime/15 text-turf-text border-turf-lime/35'
+                                    ? 'bg-[#10B981]/15 text-[#047857] dark:text-[#34D399] border-[#10B981]/35'
                                     : displayStatus === 'COMPLETED'
                                     ? 'bg-studio-muted text-studio-ink border-studio-border'
                                     : displayStatus === 'CANCELLED' || displayStatus === 'CANCELLING'
@@ -528,6 +617,18 @@ function DashboardContent() {
                                 >
                                   <XCircle size={13} aria-hidden="true" />
                                   <span>Cancel</span>
+                                </button>
+                              )}
+
+                              {isInsideCancelLock && (
+                                <button
+                                  type="button"
+                                  disabled
+                                  title="Cannot cancel within 2 hours of match start in PKT."
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-studio-muted/60 text-studio-subtle border border-studio-border text-xs font-bold cursor-not-allowed opacity-80"
+                                >
+                                  <Lock size={12} aria-hidden="true" />
+                                  <span>Locked (&lt;2h to match)</span>
                                 </button>
                               )}
                             </div>

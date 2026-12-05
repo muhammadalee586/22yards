@@ -127,6 +127,10 @@ class BookingSerializer(serializers.ModelSerializer):
 
         if duration_minutes < 60:
             raise serializers.ValidationError({'end_time': 'Minimum booking duration is 60 minutes.'})
+        if duration_minutes > 240:
+            raise serializers.ValidationError(
+                {'end_time': 'Maximum booking duration is 4 hours per reservation.'}
+            )
         if duration_minutes % 30 != 0:
             raise serializers.ValidationError({'end_time': 'Booking duration must be a multiple of 30 minutes.'})
 

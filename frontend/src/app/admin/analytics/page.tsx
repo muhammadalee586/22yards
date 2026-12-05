@@ -33,9 +33,9 @@ function AdminAnalyticsContent() {
       try {
         setLoading(true);
         setFetchError('');
-        const [allCourts, allBookings] = await Promise.all([
+        const [allCourts, myBookings] = await Promise.all([
           fetchAllPages<Court>('/courts/'),
-          fetchAllPages<Booking>('/bookings/'),
+          fetchAllPages<Booking>('/bookings/?scope=owner'),
         ]);
 
         if (ignore) return;
@@ -45,16 +45,6 @@ function AdminAnalyticsContent() {
             ? allCourts
             : allCourts.filter((c) => c.owner === user.id || c.owner_name === user.username);
         setCourts(myCourts);
-
-        const myCourtIds = new Set(myCourts.map((c) => c.id));
-        const myBookings =
-          user.role === 'ADMIN'
-            ? allBookings
-            : allBookings.filter(
-                (b) =>
-                  myCourtIds.has(b.court) ||
-                  (b.court_details ? myCourtIds.has(b.court_details.id) : false)
-              );
         setBookings(myBookings);
       } catch (err) {
         if (!ignore) {

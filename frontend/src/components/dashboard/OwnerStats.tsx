@@ -7,10 +7,10 @@ import { formatPKR } from '@/lib/format';
 interface OwnerStatsProps {
   revenue: number;
   totalBookings: number;
-  pendingRequests: number;
+  unsettledPayments: number;
 }
 
-export default function OwnerStats({ revenue, totalBookings, pendingRequests }: OwnerStatsProps) {
+export default function OwnerStats({ revenue, totalBookings, unsettledPayments }: OwnerStatsProps) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
       <div className="bg-studio-surface border border-studio-border shadow-sm p-6 rounded-2xl">
@@ -48,7 +48,7 @@ export default function OwnerStats({ revenue, totalBookings, pendingRequests }: 
         <div className="flex items-center gap-3 mb-4">
           <div
             className={`p-2.5 rounded-xl border ${
-              pendingRequests > 0
+              unsettledPayments > 0
                 ? 'bg-studio-warning/15 border-studio-warning/30 text-studio-warning'
                 : 'bg-studio-muted border-studio-border text-studio-secondary'
             }`}
@@ -56,19 +56,19 @@ export default function OwnerStats({ revenue, totalBookings, pendingRequests }: 
             <Clock size={18} aria-hidden="true" />
           </div>
           <p className="text-xs font-bold text-studio-subtle uppercase tracking-wider">
-            Pending Requests
+            Unsettled Payments
           </p>
         </div>
         <div className="flex items-baseline justify-between gap-2">
           <h3 className="text-2xl sm:text-3xl font-black text-studio-ink tabular-nums">
-            {pendingRequests}
+            {unsettledPayments}
           </h3>
           <span
             className={`text-xs font-bold ${
-              pendingRequests > 0 ? 'text-studio-warning' : 'text-studio-subtle'
+              unsettledPayments > 0 ? 'text-studio-warning' : 'text-studio-subtle'
             }`}
           >
-            {pendingRequests > 0 ? 'Needs attention' : 'All clear'}
+            {unsettledPayments > 0 ? 'Awaiting settlement' : 'All settled'}
           </span>
         </div>
       </div>

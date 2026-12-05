@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from courts.models import Court
+
 from .models import Category, Order, OrderItem, Product
 
 
@@ -48,14 +50,51 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
 
 class OrderCreateSerializer(serializers.Serializer):
-    """Input serializer validating cart line items and shipping details."""
+    """Input serializer validating cart line items and fulfillment details."""
 
-    shipping_address = serializers.CharField(required=True, allow_blank=False)
+    fulfillment_type = serializers.ChoiceField(
+        choices=['DELIVERY', 'PICKUP'],
+        default='DELIVERY',
+        required=False,
+    )
+    pickup_court = serializers.PrimaryKeyRelatedField(
+        queryset=Court.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    contact_phone = serializers.CharField(required=False, allow_blank=True, default='')
+    shipping_address = serializers.CharField(required=False, allow_blank=True, default='')
     items = serializers.ListField(
         child=serializers.DictField(),
         min_length=1,
         max_length=50,
     )
+
+    def validate(self, data):
+        fulfillment_type = data.get('fulfillment_type') or 'DELIVERY'
+        pickup_court = data.get('pickup_court')
+        shipping_address = (data.get('shipping_address') or '').strip()
+        contact_phone = (data.get('contact_phone') or '').strip()
+
+        if fulfillment_type == 'PICKUP':
+            if not pickup_court:
+                raise serializers.ValidationError(
+                    {'pickup_court': 'Please select an arena for counter pickup.'}
+                )
+            if not shipping_address:
+                base_addr = f'Arena Counter Pickup: {pickup_court.name} ({pickup_court.city})'
+                shipping_address = f'{base_addr} | Phone: {contact_phone}' if contact_phone else base_addr
+            data['shipping_address'] = shipping_address
+        else:
+            if not shipping_address:
+                raise serializers.ValidationError(
+                    {'shipping_address': 'Shipping address is required for home delivery.'}
+                )
+            data['pickup_court'] = None
+            data['shipping_address'] = shipping_address
+
+        data['fulfillment_type'] = fulfillment_type
+        return data
 
     def validate_items(self, value):
         seen_products = set()
@@ -94,10 +133,11 @@ class OrderCreateSerializer(serializers.Serializer):
 
 
 class OrderSerializer(serializers.ModelSerializer):
-    """Order serializer with server-controlled totals and payment status."""
+    """Order serializer with server-controlled totals, status, fulfillment, and payment status."""
 
     items = OrderItemSerializer(many=True, read_only=True)
     total_items = serializers.IntegerField(read_only=True)
+    pickup_court_name = serializers.ReadOnlyField(source='pickup_court.name')
 
     class Meta:
         model = Order
@@ -105,10 +145,14 @@ class OrderSerializer(serializers.ModelSerializer):
             'id',
             'user',
             'total_amount',
+            'status',
+            'fulfillment_type',
+            'pickup_court',
+            'pickup_court_name',
             'payment_status',
             'shipping_address',
             'items',
             'total_items',
             'created_at',
         )
-        read_only_fields = ('id', 'user', 'total_amount', 'payment_status', 'created_at')
+        read_only_fields = ('id', 'user', 'total_amount', 'status', 'payment_status', 'created_at')

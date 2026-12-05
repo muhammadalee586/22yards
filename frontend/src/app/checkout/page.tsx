@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   ShoppingBag,
@@ -9,12 +9,15 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
+  Truck,
+  MapPin,
 } from 'lucide-react';
-import apiClient, { extractApiError } from '@/lib/apiClient';
+import apiClient, { extractApiError, fetchAllPages } from '@/lib/apiClient';
 import { useCartStore } from '@/store/useCartStore';
 import { useAuthStore } from '@/store/useAuthStore';
 import { toast } from '@/store/useToastStore';
 import { formatPKR } from '@/lib/format';
+import { Court } from '@/types';
 import Link from 'next/link';
 import { EmptyState, SkeletonBlock } from '@/components/ui/StatePrimitives';
 
@@ -33,8 +36,12 @@ export default function CheckoutPage() {
   const [step, setStep] = useState<'details' | 'success'>('details');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [courts, setCourts] = useState<Court[]>([]);
+  const [courtsLoading, setCourtsLoading] = useState(true);
   const [phoneOverride, setPhoneOverride] = useState<string | null>(null);
   const [addressOverride, setAddressOverride] = useState<string | null>(null);
+  const [fulfillmentOverride, setFulfillmentOverride] = useState<'DELIVERY' | 'PICKUP' | null>(null);
+  const [pickupCourtOverride, setPickupCourtOverride] = useState<string | null>(null);
 
   const rawDraft = useSyncExternalStore(
     emptySubscribe,
@@ -45,7 +52,12 @@ export default function CheckoutPage() {
   const draft = useMemo(() => {
     if (!rawDraft) return null;
     try {
-      return JSON.parse(rawDraft) as { phone?: string; address?: string };
+      return JSON.parse(rawDraft) as {
+        phone?: string;
+        address?: string;
+        fulfillmentType?: 'DELIVERY' | 'PICKUP';
+        pickupCourtId?: string;
+      };
     } catch {
       return null;
     }
@@ -53,13 +65,38 @@ export default function CheckoutPage() {
 
   const phone = phoneOverride ?? draft?.phone ?? (authHydrated ? user?.phone_number : '') ?? '';
   const address = addressOverride ?? draft?.address ?? '';
+  const fulfillmentType: 'DELIVERY' | 'PICKUP' =
+    fulfillmentOverride ?? draft?.fulfillmentType ?? 'DELIVERY';
+  const pickupCourtId = pickupCourtOverride ?? draft?.pickupCourtId ?? '';
+
+  useEffect(() => {
+    let ignore = false;
+    fetchAllPages<Court>('/courts/')
+      .then((list) => {
+        if (!ignore) setCourts(list);
+      })
+      .catch(() => {
+        if (!ignore) setCourts([]);
+      })
+      .finally(() => {
+        if (!ignore) setCourtsLoading(false);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, []);
 
   const saveDraftAndGoToLogin = () => {
     if (typeof window !== 'undefined') {
       try {
         sessionStorage.setItem(
           CHECKOUT_DRAFT_KEY,
-          JSON.stringify({ phone: phone.trim(), address: address.trim() })
+          JSON.stringify({
+            phone: phone.trim(),
+            address: address.trim(),
+            fulfillmentType,
+            pickupCourtId,
+          })
         );
       } catch {
         // Ignore storage errors
@@ -77,6 +114,11 @@ export default function CheckoutPage() {
       return;
     }
 
+    if (fulfillmentType === 'PICKUP' && !pickupCourtId) {
+      setError('Please select an arena for counter pickup.');
+      return;
+    }
+
     setLoading(true);
     setError('');
     try {
@@ -85,16 +127,33 @@ export default function CheckoutPage() {
         quantity: item.quantity,
       }));
 
-      await apiClient.post('/orders/', {
-        items: orderItems,
-        shipping_address: `${address.trim()} | Phone: ${phone.trim()}`,
-      });
+      const payload =
+        fulfillmentType === 'PICKUP'
+          ? {
+              items: orderItems,
+              fulfillment_type: 'PICKUP',
+              pickup_court: Number(pickupCourtId),
+              contact_phone: phone.trim(),
+              shipping_address: '',
+            }
+          : {
+              items: orderItems,
+              fulfillment_type: 'DELIVERY',
+              contact_phone: phone.trim(),
+              shipping_address: `${address.trim()} | Phone: ${phone.trim()}`,
+            };
+
+      await apiClient.post('/orders/', payload);
 
       clearCart();
       if (typeof window !== 'undefined') {
         sessionStorage.removeItem(CHECKOUT_DRAFT_KEY);
       }
-      toast.success('Your gear order has been placed.');
+      toast.success(
+        fulfillmentType === 'PICKUP'
+          ? 'Your gear order is confirmed for Arena Counter Pickup.'
+          : 'Your gear order has been placed.'
+      );
       setStep('success');
     } catch (err: unknown) {
       const msg = extractApiError(err, 'Order creation failed. Please try again.');
@@ -173,7 +232,7 @@ export default function CheckoutPage() {
             <div className="bg-studio-surface border border-studio-border shadow-sm p-6 sm:p-8 rounded-2xl">
               <h1 className="text-2xl font-extrabold text-studio-ink mb-6 flex items-center gap-2.5 tracking-tight">
                 <CreditCard size={22} className="text-turf-text" aria-hidden="true" />
-                <span>Delivery Details</span>
+                <span>Fulfillment &amp; Details</span>
               </h1>
 
               {!user && (
@@ -194,6 +253,71 @@ export default function CheckoutPage() {
 
               <form onSubmit={handleOrderCreation} className="space-y-5">
                 <div className="space-y-2">
+                  <span className="block text-sm font-bold text-studio-ink">
+                    Fulfillment Method
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="radiogroup" aria-label="Fulfillment Method">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={fulfillmentType === 'DELIVERY'}
+                      onClick={() => setFulfillmentOverride('DELIVERY')}
+                      className={`min-h-[60px] p-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
+                        fulfillmentType === 'DELIVERY'
+                          ? 'bg-turf-lime/12 border-turf-lime text-studio-ink ring-1 ring-turf-lime/50'
+                          : 'bg-studio-ground border-studio-border text-studio-secondary hover:border-studio-border-strong'
+                      }`}
+                    >
+                      <div
+                        className={`p-2 rounded-lg shrink-0 ${
+                          fulfillmentType === 'DELIVERY'
+                            ? 'bg-turf-lime text-turf-ink'
+                            : 'bg-studio-muted text-studio-subtle'
+                        }`}
+                      >
+                        <Truck size={16} aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-studio-ink">Home Delivery</p>
+                        <p className="text-[11px] text-studio-secondary mt-0.5">
+                          Delivered directly to your door
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={fulfillmentType === 'PICKUP'}
+                      onClick={() => setFulfillmentOverride('PICKUP')}
+                      className={`min-h-[60px] p-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
+                        fulfillmentType === 'PICKUP'
+                          ? 'bg-turf-lime/12 border-turf-lime text-studio-ink ring-1 ring-turf-lime/50'
+                          : 'bg-studio-ground border-studio-border text-studio-secondary hover:border-studio-border-strong'
+                      }`}
+                    >
+                      <div
+                        className={`p-2 rounded-lg shrink-0 ${
+                          fulfillmentType === 'PICKUP'
+                            ? 'bg-turf-lime text-turf-ink'
+                            : 'bg-studio-muted text-studio-subtle'
+                        }`}
+                      >
+                        <MapPin size={16} aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-studio-ink">
+                          Arena Counter Pickup · PKR 0
+                        </p>
+                        <p className="text-[11px] text-studio-secondary mt-0.5">
+                          Collect gear at your match arena
+                        </p>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
                   <label htmlFor="checkout-phone" className="block text-sm font-bold text-studio-ink">
                     Phone Number
                   </label>
@@ -207,21 +331,51 @@ export default function CheckoutPage() {
                     placeholder="03xx-xxxxxxx"
                   />
                 </div>
-                <div className="space-y-2">
-                  <label htmlFor="checkout-address" className="block text-sm font-bold text-studio-ink">
-                    Delivery Address
-                  </label>
-                  <textarea
-                    id="checkout-address"
-                    name="address"
-                    required={Boolean(user)}
-                    rows={3}
-                    value={address}
-                    onChange={(e) => setAddressOverride(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:border-turf-lime focus-visible:outline-none transition-colors"
-                    placeholder="House #, Street, Area, City"
-                  />
-                </div>
+
+                {fulfillmentType === 'PICKUP' ? (
+                  <div className="space-y-2">
+                    <label htmlFor="checkout-pickup-court" className="block text-sm font-bold text-studio-ink">
+                      Pickup Arena Counter
+                    </label>
+                    <select
+                      id="checkout-pickup-court"
+                      name="pickup_court"
+                      required={Boolean(user)}
+                      disabled={courtsLoading}
+                      value={pickupCourtId}
+                      onChange={(e) => setPickupCourtOverride(e.target.value)}
+                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink hover:border-studio-border-strong focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:border-turf-lime focus-visible:outline-none transition-colors"
+                    >
+                      <option value="">
+                        {courtsLoading ? 'Loading active arenas...' : 'Select an arena counter'}
+                      </option>
+                      {courts.map((court) => (
+                        <option key={court.id} value={String(court.id)}>
+                          {court.name} — {court.city}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-xs text-studio-subtle">
+                      Pick up directly from the arena front desk before your match. Zero shipping fee.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <label htmlFor="checkout-address" className="block text-sm font-bold text-studio-ink">
+                      Delivery Address
+                    </label>
+                    <textarea
+                      id="checkout-address"
+                      name="address"
+                      required={Boolean(user)}
+                      rows={3}
+                      value={address}
+                      onChange={(e) => setAddressOverride(e.target.value)}
+                      className="w-full px-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:border-turf-lime focus-visible:outline-none transition-colors"
+                      placeholder="House #, Street, Area, City"
+                    />
+                  </div>
+                )}
 
                 {error && (
                   <div role="alert" className="flex items-center gap-2 p-3.5 bg-studio-danger/10 text-studio-danger rounded-xl text-xs font-semibold border border-studio-danger/30">
@@ -272,8 +426,10 @@ export default function CheckoutPage() {
                   <span className="tabular-nums font-medium">{formatPKR(getTotalPrice())}</span>
                 </div>
                 <div className="flex justify-between text-xs text-studio-secondary">
-                  <span>Shipping</span>
-                  <span className="text-turf-text font-bold">Free</span>
+                  <span>{fulfillmentType === 'PICKUP' ? 'Arena Pickup' : 'Shipping'}</span>
+                  <span className="text-turf-text font-bold">
+                    {fulfillmentType === 'PICKUP' ? 'Free (PKR 0)' : 'Free'}
+                  </span>
                 </div>
                 <div className="flex justify-between text-lg font-extrabold text-studio-ink pt-2 border-t border-studio-border">
                   <span>Total</span>

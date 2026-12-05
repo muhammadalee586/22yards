@@ -31,7 +31,14 @@ class Booking(models.Model):
     advance_payment = models.DecimalField(max_digits=10, decimal_places=2)
     payment_status = models.CharField(
         max_length=20, 
-        choices=[('PENDING', 'Pending'), ('PARTIAL', 'Partial'), ('COMPLETED', 'Completed'), ('CANCELLED', 'Cancelled')],
+        choices=[
+            ('PENDING', 'Pending'),
+            ('PARTIAL', 'Partial'),
+            ('PAID', 'Paid'),
+            ('COMPLETED', 'Completed'),
+            ('REFUNDED', 'Refunded'),
+            ('CANCELLED', 'Cancelled'),
+        ],
         default='PENDING'
     )
     

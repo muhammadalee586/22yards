@@ -70,7 +70,14 @@ export interface Booking {
   total_price: string;
   advance_payment: string;
   status: 'PENDING' | 'CONFIRMED' | 'COMPLETED' | 'CANCELLED';
-  payment_status: 'PENDING' | 'PAID' | 'FAILED';
+  payment_status:
+    | 'PENDING'
+    | 'PARTIAL'
+    | 'PAID'
+    | 'COMPLETED'
+    | 'REFUNDED'
+    | 'CANCELLED'
+    | 'FAILED';
   created_at: string;
 }
 
@@ -109,7 +116,11 @@ export interface Order {
   id: number;
   user: number;
   total_amount: string;
-  payment_status: 'PENDING' | 'PAID' | 'FAILED';
+  status?: 'PENDING' | 'CONFIRMED' | 'DISPATCHED' | 'DELIVERED' | 'CANCELLED';
+  fulfillment_type?: 'DELIVERY' | 'PICKUP';
+  pickup_court?: number | null;
+  pickup_court_name?: string | null;
+  payment_status: 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED' | 'CANCELLED';
   shipping_address: string;
   items: OrderItem[];
   total_items: number;
@@ -134,5 +145,5 @@ export interface Paginated<T> {
 export interface OwnerStatsData {
   revenue: number;
   totalBookings: number;
-  pendingRequests: number;
+  unsettledPayments: number;
 }

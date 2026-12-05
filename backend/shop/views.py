@@ -7,6 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 
 from core.permissions import IsAdminOrReadOnly, IsAdminRole, IsAuthorOrAdmin
 
@@ -53,14 +54,26 @@ class ProductViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
 
+class OrderCreateThrottle(UserRateThrottle):
+    """Dedicated rate throttle limiting bursts on order creation."""
+
+    scope = 'order_create'
+
+
 class OrderViewSet(viewsets.ModelViewSet):
     """Manage customer gear orders with deterministic row-locked inventory updates."""
 
-    queryset = Order.objects.select_related('user').prefetch_related('items__product')
+    queryset = Order.objects.select_related('user', 'pickup_court').prefetch_related('items__product')
     serializer_class = OrderSerializer
 
+    def get_throttles(self):
+        throttles = super().get_throttles()
+        if getattr(self, 'action', None) == 'create':
+            throttles.append(OrderCreateThrottle())
+        return throttles
+
     def get_permissions(self):
-        if self.action in ['retrieve', 'update', 'partial_update']:
+        if self.action in ['retrieve', 'update', 'partial_update', 'cancel']:
             return [IsAuthenticated(), IsAuthorOrAdmin()]
         if self.action in ['destroy', 'mark_paid']:
             return [IsAuthenticated(), IsAdminRole()]
@@ -70,7 +83,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if not user or not user.is_authenticated:
             return Order.objects.none()
-        base_qs = Order.objects.select_related('user').prefetch_related('items__product')
+        base_qs = Order.objects.select_related('user', 'pickup_court').prefetch_related('items__product')
         if getattr(user, 'role', None) == 'ADMIN':
             return base_qs
         return base_qs.filter(user=user)
@@ -119,6 +132,8 @@ class OrderViewSet(viewsets.ModelViewSet):
 
                 order = Order.objects.create(
                     user=request.user,
+                    fulfillment_type=validated_data['fulfillment_type'],
+                    pickup_court=validated_data.get('pickup_court'),
                     shipping_address=validated_data['shipping_address'],
                     total_amount=total_amount,
                 )
@@ -126,9 +141,9 @@ class OrderViewSet(viewsets.ModelViewSet):
                     order_item.order = order
                 OrderItem.objects.bulk_create(pending_items)
 
-            hydrated_order = Order.objects.select_related('user').prefetch_related('items__product').get(
-                pk=order.pk
-            )
+            hydrated_order = Order.objects.select_related('user', 'pickup_court').prefetch_related(
+                'items__product'
+            ).get(pk=order.pk)
             return Response(OrderSerializer(hydrated_order).data, status=status.HTTP_201_CREATED)
         except ValidationError:
             raise
@@ -138,6 +153,48 @@ class OrderViewSet(viewsets.ModelViewSet):
                 {'detail': 'Unable to process order right now.'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, IsAuthorOrAdmin])
+    def cancel(self, request, pk=None):
+        order = self.get_object()
+        is_admin = getattr(request.user, 'role', None) == 'ADMIN'
+
+        with transaction.atomic():
+            locked_order = Order.objects.select_for_update().get(pk=order.pk)
+            if locked_order.status == 'CANCELLED':
+                return Response(
+                    {'detail': 'Order is already cancelled.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not is_admin and locked_order.status != 'PENDING':
+                return Response(
+                    {'detail': 'Only pending orders can be cancelled.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            order_items = list(locked_order.items.all().order_by('product_id'))
+            product_ids = sorted({item.product_id for item in order_items})
+            locked_products = {
+                p.id: p
+                for p in Product.objects.select_for_update().filter(pk__in=product_ids).order_by('id')
+            }
+
+            for item in order_items:
+                product = locked_products.get(item.product_id)
+                if product is not None:
+                    product.stock += item.quantity
+                    product.save(update_fields=['stock', 'updated_at'])
+
+            locked_order.status = 'CANCELLED'
+            locked_order.payment_status = (
+                'REFUNDED' if locked_order.payment_status == 'PAID' else 'CANCELLED'
+            )
+            locked_order.save(update_fields=['status', 'payment_status', 'updated_at'])
+
+        hydrated_order = Order.objects.select_related('user', 'pickup_court').prefetch_related(
+            'items__product'
+        ).get(pk=order.pk)
+        return Response(OrderSerializer(hydrated_order).data, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, IsAdminRole])
     def mark_paid(self, request, pk=None):

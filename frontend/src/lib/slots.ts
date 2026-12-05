@@ -193,3 +193,62 @@ export function isSlotPassed(
   const slotMinutes = (h || 0) * 60 + (m || 0);
   return slotMinutes < nowPkt.totalMinutes - graceMinutes;
 }
+
+function toPktWallClockEpochMs(dateStr: string, timeStr: string): number {
+  const [y, mo, d] = dateStr.split('-').map(Number);
+  const [h, mi, s] = timeStr.split(':').map(Number);
+  if (!y || !mo || !d) return Number.NaN;
+  return Date.UTC(y, mo - 1, d, h || 0, mi || 0, s || 0);
+}
+
+/** Minutes remaining until a booking starts in Pakistan Standard Time (Asia/Karachi). */
+export function getMinutesUntilBookingStartPkt(booking: {
+  date: string;
+  start_time: string;
+}): number {
+  const nowPkt = getPktNowParts();
+  const nowMs = toPktWallClockEpochMs(
+    nowPkt.date,
+    `${String(nowPkt.hour).padStart(2, '0')}:${String(nowPkt.minute).padStart(2, '0')}:00`
+  );
+  const startMs = toPktWallClockEpochMs(booking.date, booking.start_time);
+  if (Number.isNaN(startMs) || Number.isNaN(nowMs)) return 0;
+  return (startMs - nowMs) / 60000;
+}
+
+/** Return true if a booking has not yet ended relative to PKT now (handles cross-midnight end_date). */
+export function isBookingBeforeEndPkt(booking: {
+  date: string;
+  end_date?: string | null;
+  start_time: string;
+  end_time: string;
+}): boolean {
+  const nowPkt = getPktNowParts();
+  const nowMs = toPktWallClockEpochMs(
+    nowPkt.date,
+    `${String(nowPkt.hour).padStart(2, '0')}:${String(nowPkt.minute).padStart(2, '0')}:00`
+  );
+  const resolvedEndDate =
+    booking.end_date ||
+    (booking.end_time <= booking.start_time ? getNextDate(booking.date) : booking.date);
+  const endMs = toPktWallClockEpochMs(resolvedEndDate, booking.end_time);
+  if (Number.isNaN(endMs) || Number.isNaN(nowMs)) return true;
+  return endMs > nowMs;
+}
+
+/** Players can cancel strictly up to 2 hours (120 minutes) before match start in PKT. */
+export function canPlayerCancelBookingPkt(booking: {
+  date: string;
+  start_time: string;
+}): boolean {
+  return getMinutesUntilBookingStartPkt(booking) >= 120;
+}
+
+/** True when match start is in the future in PKT but inside the 2-hour lock window. */
+export function isBookingInsideCancelLockPkt(booking: {
+  date: string;
+  start_time: string;
+}): boolean {
+  const mins = getMinutesUntilBookingStartPkt(booking);
+  return mins > 0 && mins < 120;
+}

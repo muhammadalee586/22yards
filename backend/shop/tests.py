@@ -1,3 +1,4 @@
+from datetime import time
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
@@ -5,6 +6,7 @@ from django.core.cache import cache
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from courts.models import Court
 from shop.models import Category, Order, Product
 
 User = get_user_model()
@@ -125,3 +127,86 @@ class ShopPermissionTests(APITestCase):
         self.assertEqual(paid_res.status_code, status.HTTP_200_OK)
         order.refresh_from_db()
         self.assertEqual(order.payment_status, 'PAID')
+
+    def test_pickup_order_creation_with_court_and_auto_address(self):
+        court = Court.objects.create(
+            name='Model Town Turf',
+            city='Lahore',
+            price_per_hour=Decimal('2500.00'),
+            opening_time=time(6, 0),
+            closing_time=time(23, 0),
+            owner=self.admin_user,
+        )
+        self.client.force_authenticate(user=self.regular_user)
+
+        missing_court_res = self.client.post(
+            '/api/orders/',
+            {
+                'fulfillment_type': 'PICKUP',
+                'items': [{'product_id': self.product.id, 'quantity': 1}],
+            },
+            format='json',
+        )
+        self.assertEqual(missing_court_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        res = self.client.post(
+            '/api/orders/',
+            {
+                'fulfillment_type': 'PICKUP',
+                'pickup_court': court.id,
+                'contact_phone': '03001234567',
+                'shipping_address': '',
+                'items': [{'product_id': self.product.id, 'quantity': 2}],
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['fulfillment_type'], 'PICKUP')
+        self.assertEqual(res.data['pickup_court'], court.id)
+        self.assertEqual(res.data['pickup_court_name'], court.name)
+        self.assertEqual(res.data['status'], 'PENDING')
+        self.assertIn('Arena Counter Pickup: Model Town Turf', res.data['shipping_address'])
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 8)
+
+    def test_order_cancel_restores_stock_atomically_and_enforces_rbac(self):
+        self.client.force_authenticate(user=self.regular_user)
+        create_res = self.client.post(
+            '/api/orders/',
+            {
+                'shipping_address': 'Gulberg III, Lahore',
+                'items': [
+                    {'product_id': self.product.id, 'quantity': 3},
+                    {'product_id': self.second_product.id, 'quantity': 1},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        order_id = create_res.data['id']
+
+        self.product.refresh_from_db()
+        self.second_product.refresh_from_db()
+        self.assertEqual(self.product.stock, 7)
+        self.assertEqual(self.second_product.stock, 1)
+
+        # Other user cannot cancel someone else's order
+        self.client.force_authenticate(user=self.other_user)
+        other_cancel = self.client.post(f'/api/orders/{order_id}/cancel/')
+        self.assertEqual(other_cancel.status_code, status.HTTP_404_NOT_FOUND)
+
+        # Order owner cancels PENDING order -> stock atomically restored
+        self.client.force_authenticate(user=self.regular_user)
+        cancel_res = self.client.post(f'/api/orders/{order_id}/cancel/')
+        self.assertEqual(cancel_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(cancel_res.data['status'], 'CANCELLED')
+        self.assertEqual(cancel_res.data['payment_status'], 'CANCELLED')
+
+        self.product.refresh_from_db()
+        self.second_product.refresh_from_db()
+        self.assertEqual(self.product.stock, 10)
+        self.assertEqual(self.second_product.stock, 2)
+
+        # Double cancellation rejected
+        second_cancel = self.client.post(f'/api/orders/{order_id}/cancel/')
+        self.assertEqual(second_cancel.status_code, status.HTTP_400_BAD_REQUEST)

@@ -108,6 +108,7 @@ REST_FRAMEWORK = {
         'register': os.getenv('THROTTLE_REGISTER_RATE', '5/min'),
         'password_reset': os.getenv('THROTTLE_PASSWORD_RESET_RATE', '5/min'),
         'booking': os.getenv('THROTTLE_BOOKING_RATE', '20/hour'),
+        'order_create': os.getenv('THROTTLE_ORDER_RATE', '10/hour'),
         'dj_rest_auth': os.getenv('THROTTLE_DJ_REST_AUTH_RATE', '30/min'),
     },
 }

@@ -45,16 +45,28 @@ class BookingViewSet(viewsets.ModelViewSet):
             return Booking.objects.none()
 
         view_type = self.request.query_params.get('view', 'all')
+        scope = self.request.query_params.get('scope')
         now_date = get_pkt_today()
 
         base_qs = Booking.objects.select_related('user', 'court', 'court__owner').prefetch_related('court__images')
 
-        if getattr(user, 'role', None) == 'ADMIN':
-            qs = base_qs
-        elif getattr(user, 'role', None) == 'OWNER':
-            qs = base_qs.filter(Q(court__owner=user) | Q(user=user)).distinct()
-        else:
+        role = getattr(user, 'role', None)
+        if scope == 'personal':
             qs = base_qs.filter(user=user)
+        elif scope == 'owner':
+            if role == 'ADMIN':
+                qs = base_qs
+            elif role == 'OWNER':
+                qs = base_qs.filter(court__owner=user)
+            else:
+                qs = Booking.objects.none()
+        else:
+            if role == 'ADMIN':
+                qs = base_qs
+            elif role == 'OWNER':
+                qs = base_qs.filter(Q(court__owner=user) | Q(user=user)).distinct()
+            else:
+                qs = base_qs.filter(user=user)
 
         if view_type == 'upcoming':
             return qs.filter(status__in=['CONFIRMED', 'PENDING'], date__gte=now_date)
@@ -66,6 +78,11 @@ class BookingViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         court = serializer.validated_data['court']
+        if court.owner_id == self.request.user.id:
+            raise serializers.ValidationError(
+                {'court': 'Arena owners cannot place player bookings on their own court.'}
+            )
+
         start = serializer.validated_data['start_time']
         end = serializer.validated_data['end_time']
         booking_date = serializer.validated_data['date']
@@ -96,6 +113,28 @@ class BookingViewSet(viewsets.ModelViewSet):
         with transaction.atomic():
             # Lock the parent court and candidate window to serialize concurrent bookings.
             court_locked = Court.objects.select_for_update().get(pk=court.pk)
+
+            user_role = getattr(self.request.user, 'role', 'USER')
+            if user_role not in ('OWNER', 'ADMIN'):
+                now_pkt = get_pkt_now()
+                player_active_candidates = (
+                    Booking.objects.select_for_update()
+                    .filter(
+                        user=self.request.user,
+                        status='CONFIRMED',
+                        date__gte=now_pkt.date() - timedelta(days=1),
+                    )
+                )
+                active_count = sum(
+                    1
+                    for b in player_active_candidates
+                    if datetime.combine(b.end_date or b.date, b.end_time, tzinfo=PKT_TZ) > now_pkt
+                )
+                if active_count >= 3:
+                    raise serializers.ValidationError(
+                        {'detail': 'Players can hold at most 3 active upcoming bookings at a time.'}
+                    )
+
             total_price = (hours * court_locked.price_per_hour).quantize(Decimal('0.01'))
 
             if advance_payment < 0 or advance_payment > total_price:
@@ -135,17 +174,80 @@ class BookingViewSet(viewsets.ModelViewSet):
             if locked.status == 'COMPLETED':
                 return Response({'detail': 'Cannot cancel a completed booking.'}, status=status.HTTP_400_BAD_REQUEST)
 
+            user_role = getattr(request.user, 'role', None)
+            is_elevated_operator = user_role == 'ADMIN' or (
+                user_role == 'OWNER' and locked.court.owner_id == request.user.id
+            )
+
             local_now = get_pkt_now()
             start_dt = datetime.combine(locked.date, locked.start_time, tzinfo=PKT_TZ)
-            if start_dt <= local_now:
+            end_dt = datetime.combine(locked.end_date or locked.date, locked.end_time, tzinfo=PKT_TZ)
+
+            if is_elevated_operator:
+                if end_dt <= local_now:
+                    return Response(
+                        {'detail': 'Cannot cancel a booking that has already ended.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+            else:
+                if start_dt <= local_now:
+                    return Response(
+                        {'detail': 'Cannot cancel a booking that has already started or passed.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if start_dt - local_now < timedelta(hours=2):
+                    return Response(
+                        {'detail': 'Cannot cancel within 2 hours of match start in PKT.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+            locked.status = 'CANCELLED'
+            locked.payment_status = (
+                'REFUNDED' if locked.payment_status in ('PAID', 'COMPLETED', 'PARTIAL') else 'CANCELLED'
+            )
+            locked.save(update_fields=['status', 'payment_status', 'updated_at'])
+            return Response(
+                {
+                    'status': 'Booking cancelled successfully.',
+                    'booking_status': locked.status,
+                    'payment_status': locked.payment_status,
+                }
+            )
+
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
+    def mark_paid(self, request, pk=None):
+        booking = self.get_object()
+        user = request.user
+        is_owner = getattr(user, 'role', None) == 'OWNER' and booking.court.owner_id == user.id
+        is_admin = getattr(user, 'role', None) == 'ADMIN'
+
+        if not (is_owner or is_admin):
+            return Response(
+                {'detail': 'Not authorized to settle payment for this booking.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        with transaction.atomic():
+            locked = Booking.objects.select_for_update().get(pk=booking.pk)
+            if locked.status not in ('CONFIRMED', 'COMPLETED'):
                 return Response(
-                    {'detail': 'Cannot cancel a booking that has already started or passed.'},
+                    {'detail': 'Only confirmed or completed bookings can be marked as paid.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if locked.payment_status != 'PENDING':
+                return Response(
+                    {'detail': 'Booking payment is already settled or closed.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            locked.status = 'CANCELLED'
-            locked.save(update_fields=['status', 'updated_at'])
-            return Response({'status': 'Booking cancelled successfully.', 'booking_status': locked.status})
+            locked.payment_status = 'PAID'
+            locked.save(update_fields=['payment_status', 'updated_at'])
+            return Response(
+                {
+                    'status': 'Booking payment marked as PAID.',
+                    'payment_status': locked.payment_status,
+                }
+            )
 
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
     def complete(self, request, pk=None):

@@ -12,19 +12,15 @@ import {
   Phone,
   Search,
   Building2,
+  Banknote,
 } from 'lucide-react';
 import { formatPKR, formatSlotRange } from '@/lib/format';
+import { isBookingBeforeEndPkt } from '@/lib/slots';
 import { toast } from '@/store/useToastStore';
-import { Booking, Court } from '@/types';
+import { Booking } from '@/types';
 import RequireAuth from '@/components/auth/RequireAuth';
 import AdminPortalNav from '@/components/admin/AdminPortalNav';
 import { EmptyState, InlineErrorState, SkeletonBlock } from '@/components/ui/StatePrimitives';
-
-function isBookingFutureOrActive(booking: Booking): boolean {
-  const start = new Date(`${booking.date}T${booking.start_time}`);
-  if (Number.isNaN(start.getTime())) return true;
-  return start.getTime() > Date.now();
-}
 
 function AdminBookingsContent() {
   const { user } = useAuthStore();
@@ -46,28 +42,9 @@ function AdminBookingsContent() {
       try {
         setLoading(true);
         setFetchError('');
-        const [allCourts, allBookings] = await Promise.all([
-          fetchAllPages<Court>('/courts/'),
-          fetchAllPages<Booking>('/bookings/'),
-        ]);
+        const ownerBookings = await fetchAllPages<Booking>('/bookings/?scope=owner');
         if (ignore) return;
-
-        if (user.role === 'ADMIN') {
-          setBookings(allBookings);
-        } else {
-          const myCourtIds = new Set(
-            allCourts
-              .filter((c) => c.owner === user.id || c.owner_name === user.username)
-              .map((c) => c.id)
-          );
-          setBookings(
-            allBookings.filter(
-              (b) =>
-                myCourtIds.has(b.court) ||
-                (b.court_details ? myCourtIds.has(b.court_details.id) : false)
-            )
-          );
-        }
+        setBookings(ownerBookings);
       } catch (err) {
         if (!ignore) {
           console.error('Failed to fetch bookings:', err);
@@ -103,6 +80,21 @@ function AdminBookingsContent() {
     }
   };
 
+  const handleMarkPaid = async (bookingId: number) => {
+    try {
+      setActionLoading(bookingId);
+      await apiClient.post(`/bookings/${bookingId}/mark_paid/`);
+      toast.success('Booking payment marked as PAID.');
+      setBookings((prev) =>
+        prev.map((b) => (b.id === bookingId ? { ...b, payment_status: 'PAID' } : b))
+      );
+    } catch (err: unknown) {
+      toast.error(extractApiError(err, 'Failed to mark payment as paid'));
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
   const handleCancelWithUndo = (booking: Booking) => {
     setPendingCancelIds((prev) =>
       prev.includes(booking.id) ? prev : [...prev, booking.id]
@@ -119,7 +111,20 @@ function AdminBookingsContent() {
         try {
           await apiClient.post(`/bookings/${booking.id}/cancel/`);
           setBookings((prev) =>
-            prev.map((b) => (b.id === booking.id ? { ...b, status: 'CANCELLED' } : b))
+            prev.map((b) =>
+              b.id === booking.id
+                ? {
+                    ...b,
+                    status: 'CANCELLED',
+                    payment_status:
+                      b.payment_status === 'PAID' ||
+                      b.payment_status === 'COMPLETED' ||
+                      b.payment_status === 'PARTIAL'
+                        ? 'REFUNDED'
+                        : 'CANCELLED',
+                  }
+                : b
+            )
           );
           toast.success('Booking cancelled.');
         } catch (err: unknown) {
@@ -247,7 +252,11 @@ function AdminBookingsContent() {
                     {filteredBookings.map((b) => {
                       const isPendingCancel = pendingCancelIds.includes(b.id);
                       const displayStatus = isPendingCancel ? 'CANCELLING' : b.status;
-                      const canCancel = b.status === 'CONFIRMED' && isBookingFutureOrActive(b);
+                      const canCancel = b.status === 'CONFIRMED' && isBookingBeforeEndPkt(b);
+                      const canMarkPaid =
+                        (b.status === 'CONFIRMED' || b.status === 'COMPLETED') &&
+                        b.payment_status === 'PENDING' &&
+                        !isPendingCancel;
 
                       return (
                         <tr
@@ -282,20 +291,45 @@ function AdminBookingsContent() {
                             {formatPKR(b.total_price)}
                           </td>
                           <td className="p-4">
-                            <span
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider border inline-block ${
-                                displayStatus === 'CONFIRMED'
-                                  ? 'bg-[#10B981]/15 text-[#047857] dark:text-[#34D399] border-[#10B981]/35'
-                                  : displayStatus === 'COMPLETED'
-                                  ? 'bg-studio-muted text-studio-ink border-studio-border'
-                                  : 'bg-studio-danger/10 text-studio-danger border-studio-danger/30'
-                              }`}
-                            >
-                              {displayStatus}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider border inline-block ${
+                                  displayStatus === 'CONFIRMED'
+                                    ? 'bg-[#10B981]/15 text-[#047857] dark:text-[#34D399] border-[#10B981]/35'
+                                    : displayStatus === 'COMPLETED'
+                                    ? 'bg-studio-muted text-studio-ink border-studio-border'
+                                    : 'bg-studio-danger/10 text-studio-danger border-studio-danger/30'
+                                }`}
+                              >
+                                {displayStatus}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider border inline-block ${
+                                  b.payment_status === 'PAID' || b.payment_status === 'COMPLETED'
+                                    ? 'bg-[#10B981]/15 text-[#047857] dark:text-[#34D399] border-[#10B981]/30'
+                                    : b.payment_status === 'REFUNDED' || b.payment_status === 'CANCELLED'
+                                    ? 'bg-studio-danger/10 text-studio-danger border-studio-danger/25'
+                                    : 'bg-studio-warning/10 text-studio-warning border-studio-warning/30'
+                                }`}
+                              >
+                                {b.payment_status}
+                              </span>
+                            </div>
                           </td>
                           <td className="p-4 text-right">
                             <div className="flex items-center justify-end gap-2">
+                              {canMarkPaid && (
+                                <button
+                                  type="button"
+                                  disabled={actionLoading === b.id}
+                                  onClick={() => handleMarkPaid(b.id)}
+                                  title="Settle booking payment"
+                                  className="px-3 py-1.5 rounded-lg bg-studio-ink text-studio-ground hover:opacity-90 text-xs font-extrabold transition-opacity flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                                >
+                                  <Banknote size={13} aria-hidden="true" />
+                                  <span>Mark Paid</span>
+                                </button>
+                              )}
                               {b.status === 'CONFIRMED' && !isPendingCancel ? (
                                 <>
                                   <button
@@ -321,11 +355,11 @@ function AdminBookingsContent() {
                                     </button>
                                   )}
                                 </>
-                              ) : (
+                              ) : !canMarkPaid ? (
                                 <span className="text-xs text-studio-subtle font-medium">
                                   {isPendingCancel ? 'Pending undo' : 'No action'}
                                 </span>
-                              )}
+                              ) : null}
                             </div>
                           </td>
                         </tr>

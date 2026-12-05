@@ -34,7 +34,7 @@ function AdminDashboardContent() {
     totalCourts: 0,
     totalBookings: 0,
     totalRevenue: 0,
-    pendingBookings: 0,
+    unsettledPayments: 0,
   });
 
   useEffect(() => {
@@ -45,9 +45,9 @@ function AdminDashboardContent() {
       try {
         setLoading(true);
         setFetchError('');
-        const [allCourts, allBookings] = await Promise.all([
+        const [allCourts, myBookings] = await Promise.all([
           fetchAllPages<Court>('/courts/'),
-          fetchAllPages<Booking>('/bookings/'),
+          fetchAllPages<Booking>('/bookings/?scope=owner'),
         ]);
 
         if (ignore) return;
@@ -58,29 +58,19 @@ function AdminDashboardContent() {
             : allCourts.filter((c) => c.owner === user.id || c.owner_name === user.username);
         setCourts(myCourts);
 
-        const myCourtIds = new Set(myCourts.map((c) => c.id));
-        const myBookings =
-          user.role === 'ADMIN'
-            ? allBookings
-            : allBookings.filter(
-                (b) =>
-                  myCourtIds.has(b.court) ||
-                  (b.court_details ? myCourtIds.has(b.court_details.id) : false)
-              );
-
         const totalRevenue = myBookings.reduce(
           (sum, b) => (b.status !== 'CANCELLED' ? sum + (parseFloat(b.total_price) || 0) : sum),
           0
         );
-        const pendingBookings = myBookings.filter(
-          (b) => b.status === 'PENDING' || b.payment_status === 'PENDING'
+        const unsettledPayments = myBookings.filter(
+          (b) => b.status !== 'CANCELLED' && b.payment_status === 'PENDING'
         ).length;
 
         setStats({
           totalCourts: myCourts.length,
           totalBookings: myBookings.length,
           totalRevenue,
-          pendingBookings,
+          unsettledPayments,
         });
       } catch (error) {
         if (!ignore) {
@@ -231,7 +221,7 @@ function AdminDashboardContent() {
                 <div className="flex items-center gap-4">
                   <div
                     className={`p-3 rounded-xl border ${
-                      stats.pendingBookings > 0
+                      stats.unsettledPayments > 0
                         ? 'bg-studio-warning/15 border-studio-warning/30 text-studio-warning'
                         : 'bg-studio-muted border-studio-border text-studio-secondary'
                     }`}
@@ -240,9 +230,9 @@ function AdminDashboardContent() {
                   </div>
                   <div>
                     <p className="text-2xl font-black text-studio-ink tabular-nums">
-                      {stats.pendingBookings}
+                      {stats.unsettledPayments}
                     </p>
-                    <p className="text-xs font-semibold text-studio-secondary">Pending</p>
+                    <p className="text-xs font-semibold text-studio-secondary">Unsettled Payments</p>
                   </div>
                 </div>
               </div>

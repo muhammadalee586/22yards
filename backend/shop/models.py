@@ -55,12 +55,41 @@ class Order(models.Model):
         related_name='orders'
     )
     total_amount = models.DecimalField(max_digits=10, decimal_places=2)
+    status = models.CharField(
+        max_length=20,
+        choices=[
+            ('PENDING', 'Pending'),
+            ('CONFIRMED', 'Confirmed'),
+            ('DISPATCHED', 'Dispatched'),
+            ('DELIVERED', 'Delivered'),
+            ('CANCELLED', 'Cancelled'),
+        ],
+        default='PENDING',
+    )
+    fulfillment_type = models.CharField(
+        max_length=20,
+        choices=[('DELIVERY', 'Home Delivery'), ('PICKUP', 'Arena Counter Pickup')],
+        default='DELIVERY',
+    )
+    pickup_court = models.ForeignKey(
+        'courts.Court',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='pickup_orders',
+    )
     payment_status = models.CharField(
         max_length=20,
-        choices=[('PENDING', 'Pending'), ('PAID', 'Paid'), ('FAILED', 'Failed')],
+        choices=[
+            ('PENDING', 'Pending'),
+            ('PAID', 'Paid'),
+            ('FAILED', 'Failed'),
+            ('REFUNDED', 'Refunded'),
+            ('CANCELLED', 'Cancelled'),
+        ],
         default='PENDING'
     )
-    shipping_address = models.TextField()
+    shipping_address = models.TextField(blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
