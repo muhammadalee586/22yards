@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   ChevronRight,
   ShieldCheck,
+  ShoppingBag,
 } from 'lucide-react';
 import { useAuthStore } from '@/store/useAuthStore';
 
@@ -23,14 +24,17 @@ export default function AdminPortalNav({ currentPageLabel }: AdminPortalNavProps
   const { user } = useAuthStore();
 
   const isAdmin = user?.role === 'ADMIN';
-  const portalName = isAdmin ? 'Admin Portal' : 'Owner Portal';
-  const scopeBadge = isAdmin ? 'Admin Scope: All Platform Venues' : 'Owner Scope: Your Venues';
+  const portalName = isAdmin ? 'Super Admin Portal' : 'Owner Portal';
+  const scopeBadge = isAdmin
+    ? 'Super Admin Scope: Courts + Pro Shop'
+    : 'Owner Scope: Your Venues Only';
 
   const tabs = [
     { href: '/admin', label: 'Overview', icon: Building2, exact: true },
     { href: '/admin/bookings', label: 'Bookings', icon: Calendar, exact: false },
     { href: '/admin/analytics', label: 'Analytics', icon: BarChart3, exact: false },
     { href: '/admin/courts/add', label: 'Add Court', icon: Plus, exact: false },
+    ...(isAdmin ? [{ href: '/admin/shop', label: 'Pro Shop', icon: ShoppingBag, exact: false }] : []),
     { href: '/dashboard', label: 'Player View', icon: LayoutDashboard, exact: true },
   ];
 

@@ -26,6 +26,7 @@ export interface Product {
   price: string;
   stock: number;
   main_image: string;
+  image_url?: string;
   gallery: string[];
   is_featured: boolean;
   is_available: boolean;
@@ -49,6 +50,7 @@ export interface Court {
   closing_time: string;
   operating_days?: string[];
   main_image: string;
+  image_url?: string;
   gallery: string[];
   has_ac: boolean;
   has_parking: boolean;

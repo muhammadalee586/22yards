@@ -9,7 +9,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from core.permissions import IsAdminRole, IsAuthorOrAdmin, IsObjectOwnerOrAdmin
+from core.permissions import IsAdminRole, IsAuthorOrAdmin, IsObjectOwnerOrAdmin, is_super_admin
 from courts.models import Court
 
 from .models import Booking, Review
@@ -54,14 +54,14 @@ class BookingViewSet(viewsets.ModelViewSet):
         if scope == 'personal':
             qs = base_qs.filter(user=user)
         elif scope == 'owner':
-            if role == 'ADMIN':
+            if is_super_admin(user):
                 qs = base_qs
             elif role == 'OWNER':
                 qs = base_qs.filter(court__owner=user)
             else:
                 qs = Booking.objects.none()
         else:
-            if role == 'ADMIN':
+            if is_super_admin(user):
                 qs = base_qs
             elif role == 'OWNER':
                 qs = base_qs.filter(Q(court__owner=user) | Q(user=user)).distinct()
@@ -115,7 +115,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             court_locked = Court.objects.select_for_update().get(pk=court.pk)
 
             user_role = getattr(self.request.user, 'role', 'USER')
-            if user_role not in ('OWNER', 'ADMIN'):
+            if not is_super_admin(self.request.user) and user_role != 'OWNER':
                 now_pkt = get_pkt_now()
                 player_active_candidates = (
                     Booking.objects.select_for_update()
@@ -175,7 +175,7 @@ class BookingViewSet(viewsets.ModelViewSet):
                 return Response({'detail': 'Cannot cancel a completed booking.'}, status=status.HTTP_400_BAD_REQUEST)
 
             user_role = getattr(request.user, 'role', None)
-            is_elevated_operator = user_role == 'ADMIN' or (
+            is_elevated_operator = is_super_admin(request.user) or (
                 user_role == 'OWNER' and locked.court.owner_id == request.user.id
             )
 
@@ -219,7 +219,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking = self.get_object()
         user = request.user
         is_owner = getattr(user, 'role', None) == 'OWNER' and booking.court.owner_id == user.id
-        is_admin = getattr(user, 'role', None) == 'ADMIN'
+        is_admin = is_super_admin(user)
 
         if not (is_owner or is_admin):
             return Response(
@@ -254,7 +254,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking = self.get_object()
         user = request.user
         is_owner = getattr(user, 'role', None) == 'OWNER' and booking.court.owner == user
-        is_admin = getattr(user, 'role', None) == 'ADMIN'
+        is_admin = is_super_admin(user)
 
         if not (is_owner or is_admin):
             return Response(

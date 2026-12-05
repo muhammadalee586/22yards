@@ -82,3 +82,37 @@ class CourtPermissionTests(APITestCase):
         self.client.force_authenticate(user=self.admin_user)
         response = self.client.delete(f'/api/courts/{self.court.id}/')
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_superadmin_and_superuser_can_create_and_edit_courts(self):
+        from accounts.serializers import UserSerializer
+
+        superuser = User.objects.create_user(
+            username='django_su',
+            password='password',
+            role='USER',
+            is_superuser=True,
+            is_staff=True,
+        )
+        self.assertEqual(UserSerializer(superuser).data['role'], 'ADMIN')
+
+        self.client.force_authenticate(user=superuser)
+        create_res = self.client.post(
+            '/api/courts/',
+            {
+                'name': 'Flagship Super Arena',
+                'city': 'Lahore',
+                'price_per_hour': '3800.00',
+                'description': 'Tournament turf',
+                'address': 'Gulberg, Lahore',
+                'turf_type': 'ASTROTURF',
+                'main_image': _test_gif(),
+            },
+        )
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+
+        patch_res = self.client.patch(
+            f'/api/courts/{self.court.id}/',
+            {'price_per_hour': '1500.00'},
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)

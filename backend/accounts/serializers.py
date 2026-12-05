@@ -12,6 +12,8 @@ User = get_user_model()
 class UserSerializer(serializers.ModelSerializer):
     """Explicitly allowlisted user profile representation."""
 
+    role = serializers.SerializerMethodField()
+
     class Meta:
         model = User
         fields = (
@@ -25,6 +27,11 @@ class UserSerializer(serializers.ModelSerializer):
             'profile_picture',
         )
         read_only_fields = ('id', 'role')
+
+    def get_role(self, obj):
+        if getattr(obj, 'is_superuser', False):
+            return 'ADMIN'
+        return obj.role
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):

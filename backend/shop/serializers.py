@@ -30,6 +30,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'price',
             'stock',
             'main_image',
+            'image_url',
             'gallery',
             'is_featured',
             'is_available',
@@ -37,6 +38,12 @@ class ProductSerializer(serializers.ModelSerializer):
             'updated_at',
         )
         read_only_fields = ('id', 'created_at', 'updated_at')
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not data.get('main_image') and getattr(instance, 'image_url', ''):
+            data['main_image'] = instance.image_url
+        return data
 
 
 class OrderItemSerializer(serializers.ModelSerializer):

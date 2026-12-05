@@ -12,7 +12,7 @@ interface WeatherData {
 
 export default function WeatherWidget() {
   const [weather, setWeather] = useState<WeatherData | null>(null);
-  const [cityName, setCityName] = useState<string>('');
+  const [cityName, setCityName] = useState<string>('Lahore');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
@@ -60,7 +60,7 @@ export default function WeatherWidget() {
     };
 
     if (!navigator.geolocation) {
-      fetchWeather(24.8607, 67.0011, 'Karachi');
+      fetchWeather(31.5204, 74.3587, 'Lahore');
       return () => {
         ignore = true;
       };
@@ -71,7 +71,7 @@ export default function WeatherWidget() {
         fetchWeather(pos.coords.latitude, pos.coords.longitude);
       },
       () => {
-        fetchWeather(24.8607, 67.0011, 'Karachi');
+        fetchWeather(31.5204, 74.3587, 'Lahore');
       },
       { timeout: 8000 }
     );

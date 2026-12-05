@@ -12,6 +12,7 @@ import {
   Edit,
   Trash2,
   Eye,
+  ShoppingBag,
 } from 'lucide-react';
 import { useAuthStore } from '@/store/useAuthStore';
 import { toast } from '@/store/useToastStore';
@@ -347,6 +348,21 @@ function AdminDashboardContent() {
                 </p>
               </Link>
 
+              {user?.role === 'ADMIN' && (
+                <Link
+                  href="/admin/shop"
+                  className="p-6 bg-studio-surface border border-studio-border hover:border-studio-border-strong shadow-sm rounded-2xl transition-colors"
+                >
+                  <ShoppingBag size={26} className="text-turf-text mb-4" aria-hidden="true" />
+                  <h3 className="text-lg font-extrabold text-studio-ink mb-1.5">
+                    Pro Shop Inventory
+                  </h3>
+                  <p className="text-studio-secondary text-xs leading-relaxed">
+                    Add cricket gear products, update stock/prices, and fulfill customer orders
+                  </p>
+                </Link>
+              )}
+
               <Link
                 href="/dashboard"
                 className="p-6 bg-studio-surface border border-studio-border hover:border-studio-border-strong shadow-sm rounded-2xl transition-colors"
@@ -356,7 +372,7 @@ function AdminDashboardContent() {
                   Player Dashboard
                 </h3>
                 <p className="text-studio-secondary text-xs leading-relaxed">
-                  Switch back to your personal bookings & orders view
+                  Switch back to your personal bookings &amp; orders view
                 </p>
               </Link>
             </div>

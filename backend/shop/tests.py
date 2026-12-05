@@ -15,7 +15,13 @@ User = get_user_model()
 class ShopPermissionTests(APITestCase):
     def setUp(self):
         cache.clear()
-        self.admin_user = User.objects.create_user(username='admin', password='password', role='ADMIN')
+        self.admin_user = User.objects.create_user(
+            username='admin',
+            password='password',
+            role='ADMIN',
+            is_superuser=True,
+        )
+        self.owner_user = User.objects.create_user(username='court_owner', password='password', role='OWNER')
         self.regular_user = User.objects.create_user(username='user', password='password', role='USER')
         self.other_user = User.objects.create_user(username='other', password='password', role='USER')
 
@@ -210,3 +216,132 @@ class ShopPermissionTests(APITestCase):
         # Double cancellation rejected
         second_cancel = self.client.post(f'/api/orders/{order_id}/cancel/')
         self.assertEqual(second_cancel.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_superadmin_and_superuser_full_product_and_order_status_crud(self):
+        superuser_flag_only = User.objects.create_user(
+            username='su_only',
+            password='password',
+            role='USER',
+            is_superuser=True,
+            is_staff=True,
+        )
+        self.client.force_authenticate(user=superuser_flag_only)
+
+        create_res = self.client.post(
+            '/api/products/',
+            {
+                'category': self.category.id,
+                'name': 'Super Admin Willow Bat',
+                'description': 'Edition bat',
+                'price': '22000.00',
+                'stock': 5,
+                'image_url': '/gear/english-willow-bat.jpg',
+                'is_featured': True,
+                'is_available': True,
+            },
+            format='json',
+        )
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        created_id = create_res.data['id']
+        self.assertEqual(create_res.data['main_image'], '/gear/english-willow-bat.jpg')
+
+        patch_res = self.client.patch(
+            f'/api/products/{created_id}/',
+            {'stock': 12},
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['stock'], 12)
+
+        # Admin status update to CANCELLED restores stock atomically
+        self.client.force_authenticate(user=self.regular_user)
+        order_res = self.client.post(
+            '/api/orders/',
+            {
+                'shipping_address': 'DHA Phase 5, Lahore',
+                'items': [{'product_id': created_id, 'quantity': 2}],
+            },
+            format='json',
+        )
+        self.assertEqual(order_res.status_code, status.HTTP_201_CREATED)
+        order_id = order_res.data['id']
+
+        self.client.force_authenticate(user=self.admin_user)
+        status_res = self.client.post(
+            f'/api/orders/{order_id}/update_status/',
+            {'status': 'CONFIRMED'},
+            format='json',
+        )
+        self.assertEqual(status_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(status_res.data['status'], 'CONFIRMED')
+
+        cancel_status_res = self.client.post(
+            f'/api/orders/{order_id}/update_status/',
+            {'status': 'CANCELLED'},
+            format='json',
+        )
+        self.assertEqual(cancel_status_res.status_code, status.HTTP_200_OK)
+        created_product = Product.objects.get(pk=created_id)
+        self.assertEqual(created_product.stock, 12)
+
+        del_res = self.client.delete(f'/api/products/{created_id}/')
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_court_owner_forbidden_on_shop_mutations_and_isolated_to_own_orders(self):
+        other_order = Order.objects.create(
+            user=self.regular_user,
+            total_amount=Decimal('15000.00'),
+            shipping_address='Gulberg, Lahore',
+        )
+
+        self.client.force_authenticate(user=self.owner_user)
+
+        # Court Owner is strictly forbidden (403) on all product CRUD
+        post_res = self.client.post(
+            '/api/products/',
+            {
+                'category': self.category.id,
+                'name': 'Blocked Owner Bat',
+                'description': 'Should 403',
+                'price': '1000.00',
+                'stock': 3,
+                'image_url': '/gear/english-willow-bat.jpg',
+            },
+            format='json',
+        )
+        self.assertEqual(post_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        patch_res = self.client.patch(
+            f'/api/products/{self.product.id}/',
+            {'price': '100.00'},
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        del_res = self.client.delete(f'/api/products/{self.product.id}/')
+        self.assertEqual(del_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        status_res = self.client.post(
+            f'/api/orders/{other_order.id}/update_status/',
+            {'status': 'DELIVERED'},
+            format='json',
+        )
+        self.assertEqual(status_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Court Owner CAN buy gear and ONLY sees their own orders
+        buy_res = self.client.post(
+            '/api/orders/',
+            {
+                'shipping_address': 'Model Town Arena, Lahore',
+                'items': [{'product_id': self.product.id, 'quantity': 1}],
+            },
+            format='json',
+        )
+        self.assertEqual(buy_res.status_code, status.HTTP_201_CREATED)
+        own_order_id = buy_res.data['id']
+
+        list_res = self.client.get('/api/orders/')
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        visible_ids = {o['id'] for o in list_res.data['results']}
+        self.assertEqual(visible_ids, {own_order_id})
+        self.assertNotIn(other_order.id, visible_ids)

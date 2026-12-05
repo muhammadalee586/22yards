@@ -16,11 +16,29 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         self.stdout.write('Seeding sample data for 22 Yards...')
 
-        owner, owner_created = User.objects.get_or_create(
+        superadmin, sa_created = User.objects.update_or_create(
+            username='superadmin',
+            defaults={
+                'email': 'superadmin@22yards.pk',
+                'role': User.Role.ADMIN,
+                'is_staff': True,
+                'is_superuser': True,
+                'phone_number': '03009998887',
+                'first_name': 'Imran',
+                'last_name': 'Khan',
+            },
+        )
+        if sa_created or not superadmin.password or not superadmin.has_usable_password():
+            superadmin.set_password('admin123')
+            superadmin.save()
+
+        owner, owner_created = User.objects.update_or_create(
             username='courtowner',
             defaults={
                 'email': 'courtowner@22yards.pk',
                 'role': User.Role.OWNER,
+                'is_staff': False,
+                'is_superuser': False,
                 'phone_number': '03001234567',
                 'first_name': 'Wasim',
                 'last_name': 'Akram',
@@ -30,11 +48,13 @@ class Command(BaseCommand):
             owner.set_password('admin123')
             owner.save()
 
-        player, player_created = User.objects.get_or_create(
+        player, player_created = User.objects.update_or_create(
             username='player2',
             defaults={
                 'email': 'player2@22yards.pk',
                 'role': User.Role.USER,
+                'is_staff': False,
+                'is_superuser': False,
                 'phone_number': '03119876543',
                 'first_name': 'Babar',
                 'last_name': 'Azam',
@@ -116,11 +136,12 @@ class Command(BaseCommand):
         ]
 
         created_courts = []
-        for cd in courts_data:
-            court, _ = Court.objects.get_or_create(
+        for idx, cd in enumerate(courts_data):
+            assigned_owner = superadmin if cd['name'] == 'Defence Champions Indoor Club' else owner
+            court, _ = Court.objects.update_or_create(
                 name=cd['name'],
                 defaults={
-                    'owner': owner,
+                    'owner': assigned_owner,
                     'description': cd['description'],
                     'address': cd['address'],
                     'city': cd['city'],
@@ -170,15 +191,17 @@ class Command(BaseCommand):
                 'description': 'Balanced pick-up, generous sweet spot, 8-10 straight grains, pre-knocked.',
                 'price': Decimal('28500.00'),
                 'stock': 12,
+                'image_url': '/gear/english-willow-bat.jpg',
                 'is_featured': True,
                 'is_available': True,
             },
             {
-                'category': created_cats['cricket-bats'],
-                'name': 'CA Plus 15000 7-Star Player Edition',
-                'description': 'Lightweight scoop profile built for fast indoor T20 and tape-ball fixtures.',
-                'price': Decimal('32000.00'),
-                'stock': 8,
+                'category': created_cats['cricket-balls'],
+                'name': 'CA Pro Weighted Tape Balls (Pack of 12)',
+                'description': 'High-visibility pressurized tape balls precision-wrapped for fast indoor rebound.',
+                'price': Decimal('3600.00'),
+                'stock': 40,
+                'image_url': '/gear/tape-balls-pack.jpg',
                 'is_featured': True,
                 'is_available': True,
             },
@@ -188,16 +211,8 @@ class Command(BaseCommand):
                 'description': 'Alum-tanned leather with pronounced seam and lasting indoor turf durability.',
                 'price': Decimal('5400.00'),
                 'stock': 35,
+                'image_url': '/gear/match-leather-ball.jpg',
                 'is_featured': False,
-                'is_available': True,
-            },
-            {
-                'category': created_cats['protective-gear'],
-                'name': 'Shrey Master Class Air Titanium Helmet',
-                'description': 'Ultralight titanium grille, high-impact ABS shell, and micro-ventilation.',
-                'price': Decimal('16500.00'),
-                'stock': 15,
-                'is_featured': True,
                 'is_available': True,
             },
             {
@@ -206,7 +221,38 @@ class Command(BaseCommand):
                 'description': 'Ergonomic multi-flex finger splits with high-density impact foam.',
                 'price': Decimal('7200.00'),
                 'stock': 20,
+                'image_url': '/gear/pro-batting-gloves.jpg',
                 'is_featured': False,
+                'is_available': True,
+            },
+            {
+                'category': created_cats['protective-gear'],
+                'name': 'MRF Genius Grand Edition Batting Pads',
+                'description': 'Lightweight high-density cane & EVA dual-wing pads for rapid sprint calls.',
+                'price': Decimal('11500.00'),
+                'stock': 14,
+                'image_url': '/gear/batting-pads.jpg',
+                'is_featured': True,
+                'is_available': True,
+            },
+            {
+                'category': created_cats['protective-gear'],
+                'name': 'Shrey Master Class Air Titanium Helmet',
+                'description': 'Ultralight titanium grille, high-impact ABS shell, and micro-ventilation.',
+                'price': Decimal('16500.00'),
+                'stock': 15,
+                'image_url': '/gear/matte-grill-helmet.jpg',
+                'is_featured': True,
+                'is_available': True,
+            },
+            {
+                'category': created_cats['cricket-accessories'],
+                'name': 'ASICS Gel-Peake Pro Indoor Turf Shoes',
+                'description': 'Non-marking rubber stud soleplate engineered for AstroTurf grip and ankle lock.',
+                'price': Decimal('14800.00'),
+                'stock': 18,
+                'image_url': '/gear/indoor-turf-shoes.jpg',
+                'is_featured': True,
                 'is_available': True,
             },
             {
@@ -215,22 +261,36 @@ class Command(BaseCommand):
                 'description': 'Water-resistant 1000D Cordura kit bag with dual bat sleeves and shoe compartment.',
                 'price': Decimal('8900.00'),
                 'stock': 25,
+                'image_url': '/gear/duffel-kit-bag.jpg',
                 'is_featured': True,
                 'is_available': True,
             },
         ]
 
         for pd in products_data:
-            Product.objects.get_or_create(
+            Product.objects.update_or_create(
                 name=pd['name'],
                 defaults={
                     'category': pd['category'],
                     'description': pd['description'],
                     'price': pd['price'],
                     'stock': pd['stock'],
+                    'image_url': pd['image_url'],
                     'is_featured': pd['is_featured'],
                     'is_available': pd['is_available'],
                 },
             )
 
-        self.stdout.write(self.style.SUCCESS('Successfully seeded sample courts, products, and reviews.'))
+        Product.objects.filter(
+            name='CA Plus 15000 7-Star Player Edition',
+            image_url='',
+        ).update(image_url='/gear/english-willow-bat.jpg')
+
+        self.stdout.write(
+            self.style.SUCCESS(
+                'Successfully seeded sample data:\n'
+                '  Super Admin (Courts + Shop): superadmin / superadmin@22yards.pk / admin123\n'
+                '  Court Owner (Courts Only):   courtowner / courtowner@22yards.pk / admin123\n'
+                '  Player:                      player2    / player2@22yards.pk    / admin123'
+            )
+        )

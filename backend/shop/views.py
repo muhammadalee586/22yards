@@ -9,7 +9,12 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 
-from core.permissions import IsAdminOrReadOnly, IsAdminRole, IsAuthorOrAdmin
+from core.permissions import (
+    IsAdminRole,
+    IsAuthorOrAdmin,
+    IsSuperAdminOnly,
+    is_super_admin,
+)
 
 from .models import Category, Order, OrderItem, Product
 from .serializers import (
@@ -23,24 +28,24 @@ logger = logging.getLogger(__name__)
 
 
 class CategoryViewSet(viewsets.ModelViewSet):
-    """Manage cricket store product categories."""
+    """Manage cricket store product categories (Super Admin only)."""
 
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsSuperAdminOnly]
 
 
 class ProductViewSet(viewsets.ModelViewSet):
-    """Manage cricket equipment catalog and featured listings."""
+    """Manage cricket equipment catalog and featured listings (Super Admin writes only)."""
 
     queryset = Product.objects.select_related('category')
     serializer_class = ProductSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsSuperAdminOnly]
 
     def get_queryset(self):
         base_qs = Product.objects.select_related('category')
         user = self.request.user
-        if not user or not user.is_authenticated or getattr(user, 'role', None) != 'ADMIN':
+        if not is_super_admin(user):
             return base_qs.filter(is_available=True)
         return base_qs
 
@@ -75,7 +80,7 @@ class OrderViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['retrieve', 'update', 'partial_update', 'cancel']:
             return [IsAuthenticated(), IsAuthorOrAdmin()]
-        if self.action in ['destroy', 'mark_paid']:
+        if self.action in ['destroy', 'mark_paid', 'update_status']:
             return [IsAuthenticated(), IsAdminRole()]
         return [IsAuthenticated()]
 
@@ -84,7 +89,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         if not user or not user.is_authenticated:
             return Order.objects.none()
         base_qs = Order.objects.select_related('user', 'pickup_court').prefetch_related('items__product')
-        if getattr(user, 'role', None) == 'ADMIN':
+        if is_super_admin(user):
             return base_qs
         return base_qs.filter(user=user)
 
@@ -157,7 +162,7 @@ class OrderViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, IsAuthorOrAdmin])
     def cancel(self, request, pk=None):
         order = self.get_object()
-        is_admin = getattr(request.user, 'role', None) == 'ADMIN'
+        is_admin = is_super_admin(request.user)
 
         with transaction.atomic():
             locked_order = Order.objects.select_for_update().get(pk=order.pk)
@@ -202,3 +207,40 @@ class OrderViewSet(viewsets.ModelViewSet):
         order.payment_status = 'PAID'
         order.save(update_fields=['payment_status', 'updated_at'])
         return Response({'status': 'Order marked as PAID.'})
+
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, IsAdminRole])
+    def update_status(self, request, pk=None):
+        order = self.get_object()
+        allowed_statuses = {'PENDING', 'CONFIRMED', 'DISPATCHED', 'DELIVERED', 'CANCELLED'}
+        new_status = str(request.data.get('status', '')).strip().upper()
+        if new_status not in allowed_statuses:
+            return Response(
+                {'detail': f'Invalid order status. Allowed: {sorted(allowed_statuses)}'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            locked_order = Order.objects.select_for_update().get(pk=order.pk)
+            if new_status == 'CANCELLED' and locked_order.status != 'CANCELLED':
+                order_items = list(locked_order.items.all().order_by('product_id'))
+                product_ids = sorted({item.product_id for item in order_items})
+                locked_products = {
+                    p.id: p
+                    for p in Product.objects.select_for_update().filter(pk__in=product_ids).order_by('id')
+                }
+                for item in order_items:
+                    product = locked_products.get(item.product_id)
+                    if product is not None:
+                        product.stock += item.quantity
+                        product.save(update_fields=['stock', 'updated_at'])
+                locked_order.payment_status = (
+                    'REFUNDED' if locked_order.payment_status == 'PAID' else 'CANCELLED'
+                )
+
+            locked_order.status = new_status
+            locked_order.save(update_fields=['status', 'payment_status', 'updated_at'])
+
+        hydrated_order = Order.objects.select_related('user', 'pickup_court').prefetch_related(
+            'items__product'
+        ).get(pk=order.pk)
+        return Response(OrderSerializer(hydrated_order).data, status=status.HTTP_200_OK)

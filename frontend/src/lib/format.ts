@@ -5,7 +5,14 @@ const API_BASE = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api'
  */
 export const getMediaUrl = (path?: string | null): string => {
   if (!path) return '/placeholder-venue.svg';
-  if (path.startsWith('http://') || path.startsWith('https://')) return path;
+  if (
+    path.startsWith('http://') ||
+    path.startsWith('https://') ||
+    path.startsWith('/gear/') ||
+    path.startsWith('/arenas/')
+  ) {
+    return path;
+  }
   return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`;
 };
 

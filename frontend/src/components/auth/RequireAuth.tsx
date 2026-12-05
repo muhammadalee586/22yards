@@ -14,9 +14,17 @@ interface RequireAuthProps {
   children: React.ReactNode;
   role?: User['role'];
   allowedRoles?: Array<User['role']>;
+  redirectTo?: string;
+  deniedMessage?: string;
 }
 
-export default function RequireAuth({ children, role, allowedRoles }: RequireAuthProps) {
+export default function RequireAuth({
+  children,
+  role,
+  allowedRoles,
+  redirectTo = '/dashboard',
+  deniedMessage = 'Owner or Admin access is required for that area.',
+}: RequireAuthProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { user, hasHydrated } = useAuthStore();
@@ -38,10 +46,10 @@ export default function RequireAuth({ children, role, allowedRoles }: RequireAut
     }
 
     if (!isAuthorized) {
-      toast.warning('Owner or Admin access is required for that area.');
-      router.replace('/dashboard');
+      toast.warning(deniedMessage);
+      router.replace(redirectTo);
     }
-  }, [hasHydrated, user, isAuthorized, pathname, router]);
+  }, [hasHydrated, user, isAuthorized, pathname, router, redirectTo, deniedMessage]);
 
   if (!hasHydrated) {
     return (

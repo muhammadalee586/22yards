@@ -8,6 +8,7 @@ import { formatPKR, formatSlotRange, getArenaImage } from '@/lib/format';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import TiltCard from '@/components/ui/TiltCard';
+import WeatherWidget from '@/components/dashboard/WeatherWidget';
 import { EmptyState, InlineErrorState, SkeletonBlock } from '@/components/ui/StatePrimitives';
 
 const TURF_TYPE_LABELS: Record<string, string> = {
@@ -198,17 +199,22 @@ function CourtsContent() {
     <div className="min-h-screen bg-studio-ground">
       {/* Studio Header */}
       <div className="bg-studio-surface border-b border-studio-border py-12 px-4">
-        <div className="container mx-auto max-w-6xl">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-studio-secondary bg-studio-muted border border-studio-border px-3 py-1 rounded-full mb-3">
-            <span className="w-1.5 h-1.5 rounded-full bg-turf-live" aria-hidden="true" />
-            The Floodlight Crease · Verified Bays
-          </span>
-          <h1 className="font-display text-4xl md:text-6xl font-extrabold uppercase text-studio-ink tracking-tight mb-2">
-            Find Your Perfect Turf
-          </h1>
-          <p className="text-sm md:text-base text-studio-secondary max-w-2xl">
-            Explore certified indoor cricket pitches with live daylight, dusk, and floodlight slot availability.
-          </p>
+        <div className="container mx-auto max-w-6xl flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+          <div>
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-studio-secondary bg-studio-muted border border-studio-border px-3 py-1 rounded-full mb-3">
+              <span className="w-1.5 h-1.5 rounded-full bg-turf-live" aria-hidden="true" />
+              The Floodlight Crease · Verified Bays
+            </span>
+            <h1 className="font-display text-4xl md:text-6xl font-extrabold uppercase text-studio-ink tracking-tight mb-2">
+              Find Your Perfect Turf
+            </h1>
+            <p className="text-sm md:text-base text-studio-secondary max-w-2xl">
+              Explore certified indoor cricket pitches with live daylight, dusk, and floodlight slot availability.
+            </p>
+          </div>
+          <div className="w-full lg:w-80 shrink-0">
+            <WeatherWidget />
+          </div>
         </div>
       </div>
 
