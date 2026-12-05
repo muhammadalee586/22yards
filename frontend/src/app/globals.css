@@ -3,47 +3,50 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
- * 22 Yards Color System — "The Floodlight Crease" (Carbon & Seam)
- * Light Mode: Warm Pitch Bone (#F5F3EE / #FFFFFF / #EBE8E0 / #111113)
- * Dark Mode:  Neutral Carbon Graphite (#0E0E10 / #16161A / #1F1F24 / #2A2A32 / #F4F4F6)
- * Accents:    Outfield Emerald (#10B981) · Floodlight Gold (#F59E0B) · Seam Crimson (#E11D48)
+ * 22 Yards Color System — "Obsidian + Floodlight Amber & Chalk"
+ * Dark Mode:  Deep Obsidian (#090A0D / #12151C / #191D27) · Chalk (#F8FAFC)
+ * Light Mode: Warm Chalk Bone (#F5F3EE / #FFFFFF / #EBE8E0) · Obsidian Ink (#090A0D)
+ * Primary CTA: Floodlight Amber (#F59E0B -> #FBBF24)
+ * Semantic Live Status Only: Turf Emerald (#10B981)
  */
 :root {
   --studio-ground: #F5F3EE;
   --studio-surface: #FFFFFF;
   --studio-muted: #EBE8E0;
-  --studio-border: #DCD8CE;
-  --studio-border-strong: #C5C0B4;
-  --studio-ink: #111113;
-  --studio-ink-secondary: #4B4B52;
-  --studio-ink-muted: #5A5A62;
-  --studio-accent: #10B981;
-  --studio-accent-hover: #059669;
-  --studio-accent-active: #047857;
-  --studio-accent-ink: #09090B;
-  --studio-accent-text: #047857;
+  --studio-border: rgba(9, 10, 13, 0.10);
+  --studio-border-strong: rgba(9, 10, 13, 0.20);
+  --studio-ink: #090A0D;
+  --studio-ink-secondary: #424752;
+  --studio-ink-muted: #5A5F6D;
+  --studio-accent: #F59E0B;
+  --studio-accent-hover: #D97706;
+  --studio-accent-active: #B45309;
+  --studio-accent-ink: #090A0D;
+  --studio-accent-text: #B45309;
   --studio-amber: #D97706;
-  --studio-focus: #10B981;
+  --studio-focus: #D97706;
+  --studio-live: #059669;
   --studio-danger: #E11D48;
   --studio-warning: #D97706;
 }
 
 .dark {
-  --studio-ground: #0E0E10;
-  --studio-surface: #16161A;
-  --studio-muted: #1F1F24;
-  --studio-border: #2A2A32;
-  --studio-border-strong: #3E3E4A;
-  --studio-ink: #F4F4F6;
-  --studio-ink-secondary: #B4B4BC;
-  --studio-ink-muted: #9CA3AF;
-  --studio-accent: #10B981;
-  --studio-accent-hover: #34D399;
-  --studio-accent-active: #059669;
-  --studio-accent-ink: #09090B;
-  --studio-accent-text: #10B981;
+  --studio-ground: #090A0D;
+  --studio-surface: #12151C;
+  --studio-muted: #191D27;
+  --studio-border: rgba(255, 255, 255, 0.08);
+  --studio-border-strong: rgba(255, 255, 255, 0.16);
+  --studio-ink: #F8FAFC;
+  --studio-ink-secondary: #B4BCC8;
+  --studio-ink-muted: #94A3B8;
+  --studio-accent: #F59E0B;
+  --studio-accent-hover: #FBBF24;
+  --studio-accent-active: #D97706;
+  --studio-accent-ink: #090A0D;
+  --studio-accent-text: #F59E0B;
   --studio-amber: #F59E0B;
-  --studio-focus: #10B981;
+  --studio-focus: #F59E0B;
+  --studio-live: #10B981;
   --studio-danger: #E11D48;
   --studio-warning: #F59E0B;
 }
@@ -65,8 +68,9 @@
   --color-turf-primary-hover: var(--studio-accent-hover);
   --color-turf-primary-active: var(--studio-accent-active);
   --color-floodlight-amber: var(--studio-amber);
+  --color-turf-live: var(--studio-live);
 
-  /* Semantic action & contrast aliases mapped to Outfield Emerald + Carbon Ink */
+  /* Semantic conversion CTA & brand accent aliases mapped to Floodlight Amber */
   --color-turf-lime: var(--studio-accent);
   --color-turf-lime-hover: var(--studio-accent-hover);
   --color-turf-lime-active: var(--studio-accent-active);
@@ -76,28 +80,17 @@
   --color-studio-danger: var(--studio-danger);
   --color-studio-warning: var(--studio-warning);
 
-  /* Compatibility aliases */
-  --color-field-green: #10B981;
-  --color-field-green-light: #34D399;
-  --color-pitch-cream: #F5F3EE;
-  --color-ball-red: #E11D48;
-  --color-ball-red-dark: #E11D48;
-  --color-boundary-white: #FFFFFF;
-  --color-stadium-grey: #EBE8E0;
-  --color-stadium-dark: #0E0E10;
-  --color-stadium-surface: #16161A;
-
-  --animate-fade-in: fade-in 0.6s ease-out;
+  --animate-fade-in: fade-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes fade-in {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translate3d(0, 10px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -133,7 +126,7 @@ textarea:focus-visible,
 }
 
 .animate-fade-in {
-  animation: fade-in 0.6s ease-out;
+  animation: fade-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .animate-undo-drain {
@@ -148,6 +141,10 @@ textarea:focus-visible,
   .animate-ping,
   .animate-bounce,
   .animate-pulse {
+    animation: none !important;
+  }
+
+  .animate-fade-in {
     animation: none !important;
   }
 

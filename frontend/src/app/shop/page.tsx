@@ -243,7 +243,7 @@ export default function ShopPage() {
                   onClick={() => setCategory(cat)}
                   className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-turf-lime focus-visible:outline-none ${
                     active
-                      ? 'bg-turf-lime text-turf-ink border-turf-lime font-extrabold'
+                      ? 'bg-studio-ink text-studio-ground border-studio-ink font-extrabold'
                       : 'bg-studio-surface border-studio-border text-studio-secondary hover:text-studio-ink hover:border-studio-border-strong'
                   }`}
                 >

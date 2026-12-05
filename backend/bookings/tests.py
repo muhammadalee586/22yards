@@ -1,5 +1,6 @@
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
@@ -8,6 +9,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from bookings.models import Booking, Review
+from bookings.time_utils import PKT_TZ
 from courts.models import Court
 
 User = get_user_model()
@@ -26,6 +28,8 @@ class BookingPermissionTests(APITestCase):
             name='Main Arena',
             city='Lahore',
             price_per_hour=Decimal('2000.00'),
+            opening_time=time(6, 0),
+            closing_time=time(23, 0),
             owner=self.owner_user,
         )
 
@@ -103,12 +107,10 @@ class BookingPermissionTests(APITestCase):
         self.assertEqual(first_res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(Decimal(first_res.data['total_price']), Decimal('4000.00'))
 
-        # Overlapping booking on same slot fails
         overlap_payload = {**payload, 'start_time': '16:00', 'end_time': '18:00'}
         dup_res = self.client.post('/api/bookings/', overlap_payload, format='json')
         self.assertEqual(dup_res.status_code, status.HTTP_400_BAD_REQUEST)
 
-        # Cancel first booking, then re-booking the same time succeeds
         cancel_res = self.client.post(f"/api/bookings/{first_res.data['id']}/cancel/")
         self.assertEqual(cancel_res.status_code, status.HTTP_200_OK)
 
@@ -151,3 +153,113 @@ class BookingPermissionTests(APITestCase):
         self.court.refresh_from_db()
         self.assertEqual(self.court.total_reviews, 2)
         self.assertEqual(self.court.average_rating, Decimal('4.00'))
+
+    def test_pkt_past_slot_rejected_with_10min_grace(self):
+        fixed_today = self.future_date
+        fixed_now = datetime.combine(fixed_today, time(14, 5), tzinfo=PKT_TZ)
+        self.client.force_authenticate(user=self.other_user)
+
+        with patch('bookings.serializers.get_pkt_now', return_value=fixed_now):
+            # 13:00 is 65 minutes past -> must reject
+            past_res = self.client.post(
+                '/api/bookings/',
+                {
+                    'court': self.court.id,
+                    'date': str(fixed_today),
+                    'end_date': str(fixed_today),
+                    'start_time': '13:00',
+                    'end_time': '14:00',
+                    'contact_number': '03001112223',
+                    'advance_payment': '0.00',
+                },
+                format='json',
+            )
+            self.assertEqual(past_res.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn(
+                'Cannot book a slot whose start time has already passed.',
+                str(past_res.data),
+            )
+
+            # 14:00 is within the 10-minute grace window at 14:05 -> allowed
+            grace_res = self.client.post(
+                '/api/bookings/',
+                {
+                    'court': self.court.id,
+                    'date': str(fixed_today),
+                    'end_date': str(fixed_today),
+                    'start_time': '14:00',
+                    'end_time': '15:00',
+                    'contact_number': '03001112223',
+                    'advance_payment': '0.00',
+                },
+                format='json',
+            )
+            self.assertEqual(grace_res.status_code, status.HTTP_201_CREATED)
+
+    def test_midnight_and_cross_midnight_multi_hour_bookings(self):
+        midnight_court = Court.objects.create(
+            name='Lahore Midnight Dome',
+            city='Lahore',
+            price_per_hour=Decimal('3000.00'),
+            opening_time=time(10, 0),
+            closing_time=time(0, 0),
+            owner=self.owner_user,
+        )
+        overnight_court = Court.objects.create(
+            name='Karachi Floodlight Arena',
+            city='Karachi',
+            price_per_hour=Decimal('3500.00'),
+            opening_time=time(6, 0),
+            closing_time=time(2, 0),
+            owner=self.owner_user,
+        )
+
+        self.client.force_authenticate(user=self.other_user)
+
+        # 23:00 -> 00:00 (1 hour ending at midnight)
+        midnight_res = self.client.post(
+            '/api/bookings/',
+            {
+                'court': midnight_court.id,
+                'date': str(self.future_date),
+                'start_time': '23:00',
+                'end_time': '00:00',
+                'contact_number': '03001112223',
+                'advance_payment': '0.00',
+            },
+            format='json',
+        )
+        self.assertEqual(midnight_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(midnight_res.data['end_date'], str(self.future_date + timedelta(days=1)))
+        self.assertEqual(Decimal(midnight_res.data['total_price']), Decimal('3000.00'))
+
+        # 23:00 -> 01:00 cross-midnight (2 hours)
+        cross_res = self.client.post(
+            '/api/bookings/',
+            {
+                'court': overnight_court.id,
+                'date': str(self.future_date),
+                'start_time': '23:00',
+                'end_time': '01:00',
+                'contact_number': '03001112223',
+                'advance_payment': '0.00',
+            },
+            format='json',
+        )
+        self.assertEqual(cross_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(cross_res.data['total_price']), Decimal('7000.00'))
+
+        # Availability returns server_time_pkt, today_pkt, and chronological slots
+        avail_res = self.client.get(f'/api/courts/{overnight_court.id}/availability/?date={self.future_date}')
+        self.assertEqual(avail_res.status_code, status.HTTP_200_OK)
+        self.assertIn('today_pkt', avail_res.data)
+        self.assertIn('server_time_pkt', avail_res.data)
+        self.assertGreater(len(avail_res.data['slots']), 0)
+        last_slot = avail_res.data['slots'][-1]
+        self.assertEqual(last_slot['hour'], '01:00')
+        self.assertTrue(last_slot['is_next_day'])
+        self.assertEqual(last_slot['status'], 'available')
+        slot_23 = next(s for s in avail_res.data['slots'] if s['hour'] == '23:00')
+        self.assertEqual(slot_23['status'], 'booked')
+        slot_00 = next(s for s in avail_res.data['slots'] if s['hour'] == '00:00' and s['is_next_day'])
+        self.assertEqual(slot_00['status'], 'booked')

@@ -399,7 +399,7 @@ function EditCourtContent() {
                   id="has_ac"
                   checked={formData.has_ac}
                   onChange={(e) => setFormData({ ...formData, has_ac: e.target.checked })}
-                  className="w-4 h-4 accent-[#10B981] cursor-pointer"
+                  className="w-4 h-4 accent-[#F59E0B] cursor-pointer"
                 />
                 <label htmlFor="has_ac" className="text-sm font-semibold text-studio-ink cursor-pointer">
                   Air Conditioning Available
@@ -412,7 +412,7 @@ function EditCourtContent() {
                   id="has_parking"
                   checked={formData.has_parking}
                   onChange={(e) => setFormData({ ...formData, has_parking: e.target.checked })}
-                  className="w-4 h-4 accent-[#10B981] cursor-pointer"
+                  className="w-4 h-4 accent-[#F59E0B] cursor-pointer"
                 />
                 <label htmlFor="has_parking" className="text-sm font-semibold text-studio-ink cursor-pointer">
                   Dedicated Parking Available

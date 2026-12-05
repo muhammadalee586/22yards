@@ -197,9 +197,9 @@ function AdminBookingsContent() {
                 type="button"
                 aria-pressed={statusFilter === st}
                 onClick={() => setStatusFilter(st)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-colors border cursor-pointer ${
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-colors border cursor-pointer ${
                   statusFilter === st
-                    ? 'bg-turf-lime text-turf-ink border-turf-lime'
+                    ? 'bg-studio-ink text-studio-ground border-studio-ink'
                     : 'bg-studio-muted border-studio-border text-studio-secondary hover:text-studio-ink hover:border-studio-border-strong'
                 }`}
               >
@@ -285,7 +285,7 @@ function AdminBookingsContent() {
                             <span
                               className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider border inline-block ${
                                 displayStatus === 'CONFIRMED'
-                                  ? 'bg-turf-lime/15 text-turf-text border-turf-lime/35'
+                                  ? 'bg-[#10B981]/15 text-[#047857] dark:text-[#34D399] border-[#10B981]/35'
                                   : displayStatus === 'COMPLETED'
                                   ? 'bg-studio-muted text-studio-ink border-studio-border'
                                   : 'bg-studio-danger/10 text-studio-danger border-studio-danger/30'

@@ -81,6 +81,14 @@ export interface BookedSlot {
   end_date?: string;
 }
 
+export interface AvailabilitySlot {
+  hour: string;
+  end_hour: string;
+  is_next_day: boolean;
+  session: 'day' | 'prime';
+  status: 'available' | 'booked' | 'passed';
+}
+
 export interface Review {
   id: number;
   user: number;

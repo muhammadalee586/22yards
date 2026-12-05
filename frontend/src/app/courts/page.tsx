@@ -200,7 +200,7 @@ function CourtsContent() {
       <div className="bg-studio-surface border-b border-studio-border py-12 px-4">
         <div className="container mx-auto max-w-6xl">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-studio-secondary bg-studio-muted border border-studio-border px-3 py-1 rounded-full mb-3">
-            <span className="w-1.5 h-1.5 rounded-full bg-turf-lime" aria-hidden="true" />
+            <span className="w-1.5 h-1.5 rounded-full bg-turf-live" aria-hidden="true" />
             The Floodlight Crease · Verified Bays
           </span>
           <h1 className="font-display text-4xl md:text-6xl font-extrabold uppercase text-studio-ink tracking-tight mb-2">
@@ -271,9 +271,9 @@ function CourtsContent() {
                 setFilters((prev) => ({ ...prev, has_ac: prev.has_ac === 'true' ? '' : 'true' }));
                 setPage(1);
               }}
-              className={`flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-sm font-bold border transition-colors cursor-pointer ${
+              className={`min-h-[44px] flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-sm font-bold border transition-colors cursor-pointer ${
                 filters.has_ac === 'true'
-                  ? 'bg-turf-lime text-turf-ink border-turf-lime'
+                  ? 'bg-studio-ink text-studio-ground border-studio-ink'
                   : 'bg-studio-muted text-studio-secondary border-studio-border hover:text-studio-ink hover:border-studio-border-strong'
               }`}
             >
@@ -291,9 +291,9 @@ function CourtsContent() {
                 }));
                 setPage(1);
               }}
-              className={`flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-sm font-bold border transition-colors cursor-pointer ${
+              className={`min-h-[44px] flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-sm font-bold border transition-colors cursor-pointer ${
                 filters.has_parking === 'true'
-                  ? 'bg-turf-lime text-turf-ink border-turf-lime'
+                  ? 'bg-studio-ink text-studio-ground border-studio-ink'
                   : 'bg-studio-muted text-studio-secondary border-studio-border hover:text-studio-ink hover:border-studio-border-strong'
               }`}
             >

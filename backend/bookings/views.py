@@ -3,7 +3,6 @@ from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Avg, Count, Q
-from django.utils import timezone
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
@@ -15,6 +14,12 @@ from courts.models import Court
 
 from .models import Booking, Review
 from .serializers import BookingSerializer, ReviewSerializer
+from .time_utils import (
+    PKT_TZ,
+    get_pkt_now,
+    get_pkt_today,
+    resolve_booking_end_date,
+)
 
 
 class BookingViewSet(viewsets.ModelViewSet):
@@ -40,7 +45,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             return Booking.objects.none()
 
         view_type = self.request.query_params.get('view', 'all')
-        now_date = timezone.localtime(timezone.now()).date()
+        now_date = get_pkt_today()
 
         base_qs = Booking.objects.select_related('user', 'court', 'court__owner').prefetch_related('court__images')
 
@@ -64,14 +69,17 @@ class BookingViewSet(viewsets.ModelViewSet):
         start = serializer.validated_data['start_time']
         end = serializer.validated_data['end_time']
         booking_date = serializer.validated_data['date']
-        end_date = serializer.validated_data.get('end_date') or booking_date
+        is_overnight = court.closing_time <= court.opening_time
+        end_date = resolve_booking_end_date(
+            booking_date=booking_date,
+            start_time=start,
+            end_time=end,
+            end_date=serializer.validated_data.get('end_date'),
+            is_overnight=is_overnight,
+        )
         advance_payment = serializer.validated_data.get('advance_payment', Decimal('0.00'))
 
-        if end <= start and end_date == booking_date:
-            end_date = booking_date + timedelta(days=1)
-
-        is_overnight = court.closing_time <= court.opening_time
-        if is_overnight and start < court.closing_time:
+        if is_overnight and court.closing_time.hour > 0 and start < court.closing_time:
             session_date = booking_date - timedelta(days=1)
         else:
             session_date = booking_date
@@ -81,8 +89,8 @@ class BookingViewSet(viewsets.ModelViewSet):
         if day_abbr not in court_days:
             raise serializers.ValidationError(f"This court is closed on {session_date.strftime('%A')}s.")
 
-        start_dt = datetime.combine(booking_date, start)
-        end_dt = datetime.combine(end_date, end)
+        start_dt = datetime.combine(booking_date, start, tzinfo=PKT_TZ)
+        end_dt = datetime.combine(end_date, end, tzinfo=PKT_TZ)
         hours = Decimal((end_dt - start_dt).total_seconds()) / Decimal(3600)
 
         with transaction.atomic():
@@ -104,8 +112,8 @@ class BookingViewSet(viewsets.ModelViewSet):
             )
 
             for existing in conflicts:
-                b_start = datetime.combine(existing.date, existing.start_time)
-                b_end = datetime.combine(existing.end_date or existing.date, existing.end_time)
+                b_start = datetime.combine(existing.date, existing.start_time, tzinfo=PKT_TZ)
+                b_end = datetime.combine(existing.end_date or existing.date, existing.end_time, tzinfo=PKT_TZ)
                 if start_dt < b_end and b_start < end_dt:
                     raise serializers.ValidationError('This time slot is already booked.')
 
@@ -127,9 +135,9 @@ class BookingViewSet(viewsets.ModelViewSet):
             if locked.status == 'COMPLETED':
                 return Response({'detail': 'Cannot cancel a completed booking.'}, status=status.HTTP_400_BAD_REQUEST)
 
-            local_now = timezone.localtime(timezone.now())
-            today = local_now.date()
-            if locked.date < today or (locked.date == today and locked.start_time <= local_now.time()):
+            local_now = get_pkt_now()
+            start_dt = datetime.combine(locked.date, locked.start_time, tzinfo=PKT_TZ)
+            if start_dt <= local_now:
                 return Response(
                     {'detail': 'Cannot cancel a booking that has already started or passed.'},
                     status=status.HTTP_400_BAD_REQUEST,

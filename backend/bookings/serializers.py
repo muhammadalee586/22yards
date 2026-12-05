@@ -1,13 +1,18 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from django.utils import timezone
-from django.utils.timezone import get_current_timezone
 from rest_framework import serializers
 
 from courts.serializers import CourtSerializer
 
 from .models import Booking, Review
+from .time_utils import (
+    PKT_TZ,
+    get_pkt_now,
+    is_slot_in_past,
+    resolve_booking_end_date,
+    validate_operating_window,
+)
 
 
 class ReviewSerializer(serializers.ModelSerializer):
@@ -27,7 +32,7 @@ class ReviewSerializer(serializers.ModelSerializer):
 
 
 class BookingSerializer(serializers.ModelSerializer):
-    """Court booking serializer enforcing operating hours and duration rules."""
+    """Court booking serializer enforcing PKT operating hours, past-slot guard, and duration rules."""
 
     court_details = CourtSerializer(source='court', read_only=True)
 
@@ -76,33 +81,32 @@ class BookingSerializer(serializers.ModelSerializer):
         if not all([start_time, end_time, booking_date, court]):
             return data
 
-        end_date = data.get('end_date', getattr(instance, 'end_date', None))
-        if start_time >= end_time and end_date == booking_date:
+        is_overnight = court.closing_time <= court.opening_time
+        raw_end_date = data.get('end_date', getattr(instance, 'end_date', None))
+        resolved_end_date = resolve_booking_end_date(
+            booking_date=booking_date,
+            start_time=start_time,
+            end_time=end_time,
+            end_date=raw_end_date,
+            is_overnight=is_overnight,
+        )
+
+        if start_time >= end_time and resolved_end_date == booking_date:
             raise serializers.ValidationError(
                 {'end_time': 'End time must be after start time unless the booking spans midnight.'}
             )
 
-        is_overnight = court.closing_time <= court.opening_time
+        is_valid_window, window_err = validate_operating_window(
+            court=court,
+            start_time=start_time,
+            end_time=end_time,
+            booking_date=booking_date,
+            end_date=resolved_end_date,
+        )
+        if not is_valid_window:
+            raise serializers.ValidationError({'start_time': window_err})
 
-        if is_overnight:
-            valid_start = (start_time >= court.opening_time) or (start_time < court.closing_time)
-            valid_end = (end_time <= court.closing_time) or (end_time > court.opening_time)
-            if not (valid_start and valid_end):
-                raise serializers.ValidationError(
-                    {
-                        'start_time': (
-                            f'For overnight operation, booking must be within '
-                            f'{court.opening_time} and {court.closing_time} next morning.'
-                        )
-                    }
-                )
-        else:
-            if start_time < court.opening_time or end_time > court.closing_time:
-                raise serializers.ValidationError(
-                    {'start_time': f'Booking must be between {court.opening_time} and {court.closing_time}.'}
-                )
-
-        if is_overnight and start_time < court.closing_time:
+        if is_overnight and court.closing_time.hour > 0 and start_time < court.closing_time:
             session_date = booking_date - timedelta(days=1)
         else:
             session_date = booking_date
@@ -112,20 +116,13 @@ class BookingSerializer(serializers.ModelSerializer):
         if day_abbr not in court_days:
             raise serializers.ValidationError({'date': f"This court is closed on {session_date.strftime('%A')}s."})
 
-        local_now = timezone.localtime(timezone.now())
-        start_dt_check = datetime.combine(booking_date, start_time)
-        if timezone.is_naive(start_dt_check):
-            start_dt_check = timezone.make_aware(start_dt_check, get_current_timezone())
+        if is_slot_in_past(booking_date, start_time, now_pkt=get_pkt_now()):
+            raise serializers.ValidationError(
+                {'start_time': 'Cannot book a slot whose start time has already passed.'}
+            )
 
-        if start_dt_check <= local_now:
-            raise serializers.ValidationError({'start_time': 'Booking time cannot be in the past.'})
-
-        end_dt_date = end_date if end_date else booking_date
-        if end_dt_date == booking_date and end_time <= start_time and is_overnight:
-            end_dt_date = booking_date + timedelta(days=1)
-
-        start_dt = datetime.combine(booking_date, start_time)
-        end_dt = datetime.combine(end_dt_date, end_time)
+        start_dt = datetime.combine(booking_date, start_time, tzinfo=PKT_TZ)
+        end_dt = datetime.combine(resolved_end_date, end_time, tzinfo=PKT_TZ)
         duration_minutes = (end_dt - start_dt).total_seconds() / 60
 
         if duration_minutes < 60:
@@ -137,4 +134,5 @@ class BookingSerializer(serializers.ModelSerializer):
         if total_price is not None and (advance_payment < 0 or advance_payment > total_price):
             raise serializers.ValidationError({'advance_payment': 'Advance payment must be between 0 and total price.'})
 
+        data['end_date'] = resolved_end_date
         return data

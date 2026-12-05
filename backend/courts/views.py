@@ -86,8 +86,9 @@ class CourtViewSet(viewsets.ModelViewSet):
             )
 
         from bookings.models import Booking
+        from bookings.time_utils import PAST_SLOT_GRACE_MINUTES, build_availability_slots, get_pkt_now
 
-        bookings = (
+        bookings = list(
             Booking.objects.filter(court=court)
             .filter(
                 Q(date=req_date)
@@ -110,6 +111,8 @@ class CourtViewSet(viewsets.ModelViewSet):
             for b in bookings
         ]
 
+        now_pkt = get_pkt_now()
+        slots = build_availability_slots(court, req_date, bookings, now_pkt=now_pkt)
         is_overnight = court.closing_time <= court.opening_time
 
         return Response(
@@ -118,6 +121,10 @@ class CourtViewSet(viewsets.ModelViewSet):
                 'closing_time': court.closing_time,
                 'operating_days': court.operating_days or ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'],
                 'is_overnight': is_overnight,
+                'server_time_pkt': now_pkt.isoformat(),
+                'today_pkt': now_pkt.date().isoformat(),
+                'grace_minutes': PAST_SLOT_GRACE_MINUTES,
                 'booked_slots': booked_slots,
+                'slots': slots,
             }
         )

@@ -29,17 +29,24 @@ export const formatPKR = (value: string | number): string => {
     style: 'currency',
     currency: 'PKR',
     maximumFractionDigits: 0,
-  }).format(numericValue).replace('PKR', 'Rs');
+  })
+    .format(numericValue)
+    .replace('PKR', 'Rs');
 };
 
+/**
+ * Formats a 24-hour time string ("19:00:00" or "00:00") into clean 12-hour format ("7:00 PM", "12:00 AM").
+ */
 export const formatTime12h = (timeStr?: string): string => {
   if (!timeStr) return '';
   const [hoursStr, minutesStr] = timeStr.split(':');
-  let hours = parseInt(hoursStr, 10);
-  if (isNaN(hours)) return timeStr;
-  const ampm = hours >= 12 ? 'PM' : 'AM';
-  hours = hours % 12 || 12;
-  return `${hours}:${minutesStr || '00'} ${ampm}`;
+  const rawHours = parseInt(hoursStr, 10);
+  if (isNaN(rawHours)) return timeStr;
+  const normalizedHours = rawHours % 24;
+  const mins = (minutesStr || '00').slice(0, 2).padStart(2, '0');
+  const ampm = normalizedHours >= 12 ? 'PM' : 'AM';
+  const displayHour = normalizedHours % 12 || 12;
+  return `${displayHour}:${mins} ${ampm}`;
 };
 
 /**
@@ -55,18 +62,19 @@ export const formatTime24h = (timeStr?: string): string => {
 };
 
 /**
- * Formats a booking or slot time window uniformly as "HH:MM – HH:MM".
+ * Formats a booking or slot time window uniformly in 12-hour human format ("7:00 PM – 8:00 PM").
  * If endTime is omitted, computes a 1-hour window from startTime.
  */
 export const formatSlotRange = (startTime?: string, endTime?: string): string => {
   if (!startTime) return '';
-  const start = formatTime24h(startTime);
+  const start = formatTime12h(startTime);
   if (endTime) {
-    return `${start} – ${formatTime24h(endTime)}`;
+    return `${start} – ${formatTime12h(endTime)}`;
   }
-  const [hoursStr, minutesStr] = start.split(':');
+  const [hoursStr, minutesStr] = startTime.split(':');
   const hours = parseInt(hoursStr, 10);
   if (isNaN(hours)) return start;
-  const nextHour = `${String((hours + 1) % 24).padStart(2, '0')}:${minutesStr || '00'}`;
-  return `${start} – ${nextHour}`;
+  const mins = (minutesStr || '00').slice(0, 2).padStart(2, '0');
+  const nextHour = `${String((hours + 1) % 24).padStart(2, '0')}:${mins}`;
+  return `${start} – ${formatTime12h(nextHour)}`;
 };

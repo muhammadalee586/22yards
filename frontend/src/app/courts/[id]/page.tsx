@@ -4,7 +4,7 @@ import React, { Suspense, useState, useEffect, useMemo, useRef, useSyncExternalS
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import apiClient, { extractApiError } from '@/lib/apiClient';
-import { BookedSlot, Court, Review } from '@/types';
+import { AvailabilitySlot, BookedSlot, Court, Review } from '@/types';
 import {
   Calendar,
   Clock,
@@ -14,14 +14,25 @@ import {
   Phone,
   MessageSquare,
   Moon,
+  Sun,
   AlertTriangle,
   Search,
   Lock,
   CheckCircle2,
   Ticket,
 } from 'lucide-react';
-import { formatPKR, formatSlotRange, getArenaImage } from '@/lib/format';
-import { getNextDate, generateHourSlots, isSlotBooked } from '@/lib/slots';
+import { formatPKR, formatSlotRange, formatTime12h, getArenaImage } from '@/lib/format';
+import {
+  MatchSession,
+  SlotItem,
+  generateHourSlots,
+  getNextDate,
+  getPktToday,
+  getSlotSession,
+  getUpcomingDates,
+  isSlotBooked,
+  isSlotPassed,
+} from '@/lib/slots';
 import { useAuthStore } from '@/store/useAuthStore';
 import { toast } from '@/store/useToastStore';
 import TurfVisualizer from '@/components/courts/TurfVisualizer';
@@ -43,7 +54,7 @@ function CourtDetailsContent() {
   const queryDate = searchParams.get('date');
   const { user, hasHydrated } = useAuthStore();
 
-  const today = new Date().toISOString().split('T')[0];
+  const clientPktToday = getPktToday();
 
   const rawDraft = useSyncExternalStore(
     emptySubscribe,
@@ -65,7 +76,9 @@ function CourtDetailsContent() {
   const [availability, setAvailability] = useState<{
     opening_time: string;
     closing_time: string;
+    today_pkt?: string;
     booked_slots: BookedSlot[];
+    slots?: AvailabilitySlot[];
   } | null>(null);
   const [dateOverride, setDateOverride] = useState<string | null>(null);
   const [selectedSlots, setSelectedSlots] = useState<string[]>([]);
@@ -85,6 +98,7 @@ function CourtDetailsContent() {
 
   const restoredDraftRef = useRef(false);
 
+  const today = availability?.today_pkt || clientPktToday;
   const safeQueryDate = queryDate && queryDate >= today ? queryDate : null;
   const bookingDate =
     dateOverride ??
@@ -93,6 +107,8 @@ function CourtDetailsContent() {
     today;
   const contactNumber =
     contactOverride ?? draft?.contactNumber ?? (hasHydrated ? user?.phone_number : '') ?? '';
+
+  const quickDates = useMemo(() => getUpcomingDates(today, 7), [today]);
 
   useEffect(() => {
     if (!courtId) return;
@@ -123,7 +139,15 @@ function CourtDetailsContent() {
           );
           const validRestored = slotsToRestore.filter((h) => {
             const slotObj = generated.find((s) => s.hour === h);
-            return slotObj && !isSlotBooked(slotObj, bookingDate, availRes.data.booked_slots);
+            if (!slotObj) return false;
+            const booked = isSlotBooked(
+              slotObj,
+              bookingDate,
+              availRes.data.booked_slots,
+              availRes.data.slots
+            );
+            const passed = isSlotPassed(slotObj, bookingDate, availRes.data.slots);
+            return !booked && !passed;
           });
           setSelectedSlots(validRestored);
           if (validRestored.length > 0) {
@@ -159,9 +183,21 @@ function CourtDetailsContent() {
     );
   };
 
-  const allSlots = availability
-    ? generateHourSlots(availability.opening_time, availability.closing_time)
-    : [];
+  const allSlots = useMemo(
+    () =>
+      availability
+        ? generateHourSlots(availability.opening_time, availability.closing_time)
+        : [],
+    [availability]
+  );
+
+  const slotsBySession = useMemo(() => {
+    const grouped: Record<MatchSession, SlotItem[]> = { day: [], prime: [] };
+    for (const s of allSlots) {
+      grouped[getSlotSession(s)].push(s);
+    }
+    return grouped;
+  }, [allSlots]);
 
   const [by, bm, bd] = bookingDate.split('-').map(Number);
   const selectedDateObj = new Date(by, (bm || 1) - 1, bd || 1);
@@ -244,7 +280,7 @@ function CourtDetailsContent() {
     }
 
     if (selectedSlots.length === 0) {
-      setError('Please select at least one hour slot.');
+      setError('Please select at least one available hour slot.');
       return;
     }
     if (!isContiguous()) {
@@ -402,7 +438,7 @@ function CourtDetailsContent() {
       <div className="container mx-auto max-w-6xl px-4 py-8">
         <Link
           href="/courts"
-          className="inline-flex items-center gap-1.5 text-sm font-semibold text-studio-secondary hover:text-studio-ink mb-6 transition-colors"
+          className="inline-flex items-center gap-1.5 min-h-[44px] px-2 -ml-2 rounded-lg text-sm font-semibold text-studio-secondary hover:text-studio-ink mb-4 transition-colors"
         >
           <ChevronLeft size={17} aria-hidden="true" />
           <span>Back to Arenas</span>
@@ -412,13 +448,13 @@ function CourtDetailsContent() {
           {/* Court Info, Timeline Tape & Visualizer */}
           <div className="lg:col-span-2 space-y-8">
             <div className="bg-studio-surface border border-studio-border shadow-sm rounded-2xl overflow-hidden">
-              <div className="relative h-80 sm:h-96 bg-studio-muted">
+              <div className="relative h-72 sm:h-96 bg-studio-muted">
                 <img
                   src={getArenaImage(court.main_image, Math.max(0, court.id - 1))}
                   alt={court.name}
                   className="w-full h-full object-cover"
                 />
-                <div className="absolute top-4 left-4 px-3 py-1 rounded-md bg-[#0E0E10]/90 text-[#F4F4F6] border border-[#2A2A32] text-xs font-extrabold uppercase tracking-widest tabular-nums">
+                <div className="absolute top-4 left-4 px-3 py-1 rounded-md bg-[#090A0D]/90 text-[#F8FAFC] border border-white/15 text-xs font-extrabold uppercase tracking-widest tabular-nums">
                   BAY #{bayNumber}
                 </div>
               </div>
@@ -458,7 +494,7 @@ function CourtDetailsContent() {
                     <span className="block text-[10px] text-studio-subtle uppercase font-bold tracking-wider mb-1">
                       Timings
                     </span>
-                    <span className="text-xs font-bold text-studio-ink tabular-nums whitespace-nowrap block mt-0.5">
+                    <span className="text-xs font-bold text-studio-ink tabular-nums block mt-0.5">
                       {formatSlotRange(court.opening_time, court.closing_time)}
                     </span>
                   </div>
@@ -490,7 +526,8 @@ function CourtDetailsContent() {
                   <div className="mt-4 p-3.5 bg-studio-muted border border-studio-border rounded-xl flex items-center gap-2.5 text-xs text-studio-secondary">
                     <Moon size={16} className="text-floodlight-amber flex-shrink-0" aria-hidden="true" />
                     <span>
-                      <strong className="text-studio-ink">Overnight Venue:</strong> Operating past midnight into early morning for night matches.
+                      <strong className="text-studio-ink">Late-Night Floodlight Venue:</strong>{' '}
+                      Operating cleanly through {formatTime12h(court.closing_time)} PKT.
                     </span>
                   </div>
                 )}
@@ -502,6 +539,7 @@ function CourtDetailsContent() {
               allSlots={allSlots}
               bookingDate={bookingDate}
               bookedSlots={availability?.booked_slots ?? []}
+              serverSlots={availability?.slots}
               selectedSlots={selectedSlots}
               isDayAvailable={isDayAvailable}
               isOvernight={isOvernight}
@@ -526,13 +564,12 @@ function CourtDetailsContent() {
                 </div>
               </div>
 
-              {/* Submit Review Gate / Form */}
               {!hasHydrated ? (
                 <SkeletonBlock className="h-28 rounded-2xl" />
               ) : isGuest ? (
                 <div className="p-5 bg-studio-muted border border-studio-border rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="flex items-start gap-3">
-                    <div className="p-2.5 rounded-xl bg-turf-lime/15 text-turf-text shrink-0">
+                    <div className="p-2.5 rounded-xl bg-floodlight-amber/15 text-turf-text shrink-0">
                       <Lock size={17} aria-hidden="true" />
                     </div>
                     <div>
@@ -546,7 +583,7 @@ function CourtDetailsContent() {
                   </div>
                   <Link
                     href={`/login?next=${encodeURIComponent(`/courts/${courtId}`)}`}
-                    className="self-start sm:self-auto px-5 py-2.5 rounded-xl bg-turf-lime hover:bg-turf-lime-hover text-turf-ink text-xs font-extrabold transition-colors whitespace-nowrap"
+                    className="self-start sm:self-auto min-h-[44px] inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-turf-lime hover:bg-turf-lime-hover text-turf-ink text-xs font-extrabold transition-colors whitespace-nowrap"
                   >
                     Sign In to Review
                   </Link>
@@ -565,7 +602,7 @@ function CourtDetailsContent() {
                           type="button"
                           aria-label={`Rate ${star} out of 5 stars`}
                           onClick={() => setNewRating(star)}
-                          className={`p-1 rounded-md transition-colors cursor-pointer ${
+                          className={`min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-md transition-colors cursor-pointer ${
                             star <= newRating ? 'text-floodlight-amber' : 'text-studio-subtle/40 hover:text-studio-subtle'
                           }`}
                         >
@@ -584,7 +621,7 @@ function CourtDetailsContent() {
                       if (reviewError) setReviewError('');
                     }}
                     disabled={reviewSubmitting}
-                    className="w-full px-4 py-2.5 rounded-xl border border-studio-border bg-studio-surface text-sm text-studio-ink placeholder:text-studio-subtle outline-none focus-visible:border-studio-ink dark:focus-visible:border-turf-lime disabled:opacity-50"
+                    className="w-full px-4 py-2.5 rounded-xl border border-studio-border bg-studio-surface text-sm text-studio-ink placeholder:text-studio-subtle outline-none focus-visible:border-turf-lime disabled:opacity-50"
                   />
 
                   {reviewError && (
@@ -604,7 +641,7 @@ function CourtDetailsContent() {
                       type="submit"
                       disabled={reviewSubmitting || !newComment.trim()}
                       aria-busy={reviewSubmitting}
-                      className="px-5 py-2 rounded-xl bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-xs font-extrabold transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                      className="min-h-[44px] px-5 py-2 rounded-xl bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-xs font-extrabold transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                     >
                       {reviewSubmitting ? 'Submitting...' : 'Post Review'}
                     </button>
@@ -612,7 +649,6 @@ function CourtDetailsContent() {
                 </form>
               )}
 
-              {/* Reviews List */}
               <div className="space-y-3 pt-1">
                 {reviews.length === 0 ? (
                   <p className="text-sm text-studio-secondary text-center py-6">
@@ -629,7 +665,7 @@ function CourtDetailsContent() {
                           <span className="font-bold text-sm text-studio-ink">
                             {rev.user_name || 'Verified Player'}
                           </span>
-                          <span className="text-[10px] bg-turf-lime/15 text-turf-text border border-turf-lime/35 font-bold px-2 py-0.5 rounded-full">
+                          <span className="text-[10px] bg-[#10B981]/15 text-[#047857] dark:text-[#34D399] border border-[#10B981]/30 font-bold px-2 py-0.5 rounded-full">
                             Verified Match
                           </span>
                         </div>
@@ -653,108 +689,221 @@ function CourtDetailsContent() {
           {/* Perforated Physical Stadium Match Pass Sidebar */}
           <div className="space-y-6">
             <div className="bg-studio-surface border border-studio-border shadow-md rounded-2xl sticky top-20 overflow-visible">
-              {/* Match Pass Carbon Header */}
-              <div className="bg-[#0E0E10] text-[#F4F4F6] p-5 rounded-t-2xl border-b border-[#2A2A32]">
+              {/* Match Pass Obsidian Header */}
+              <div className="bg-[#090A0D] text-[#F8FAFC] p-5 rounded-t-2xl border-b border-white/10">
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.2em] text-[#10B981]">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.2em] text-[#F59E0B]">
                     <Ticket size={13} aria-hidden="true" />
                     Stadium Match Pass
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-[#16161A] border border-[#2A2A32] text-[10px] font-extrabold uppercase tracking-wider tabular-nums text-[#F59E0B]">
+                  <span className="px-2 py-0.5 rounded bg-[#12151C] border border-white/10 text-[10px] font-extrabold uppercase tracking-wider tabular-nums text-[#F59E0B]">
                     BAY #{bayNumber}
                   </span>
                 </div>
                 <h2 className="font-display text-2xl font-extrabold uppercase tracking-tight leading-none truncate">
                   {court.name}
                 </h2>
-                <div className="flex items-center gap-2 text-[11px] text-[#9CA3AF] mt-2 tabular-nums">
+                <div className="flex items-center gap-2 text-[11px] text-[#94A3B8] mt-2 tabular-nums">
                   <Clock size={12} className="text-[#10B981]" aria-hidden="true" />
-                  <span>{formatSlotRange(court.opening_time, court.closing_time)}</span>
-                  <span>·</span>
-                  <span>{court.operating_days?.length === 7 ? 'Every Day' : court.operating_days?.join(', ') || 'All Days'}</span>
+                  <span>{formatSlotRange(court.opening_time, court.closing_time)} PKT</span>
                 </div>
               </div>
 
               <form onSubmit={handleBooking}>
-                {/* Upper Pass Controls */}
                 <div className="p-5 sm:p-6 space-y-5">
                   {restoredNotice && (
-                    <div className="p-3 rounded-xl bg-turf-lime/15 border border-turf-lime/35 text-turf-text text-xs font-bold flex items-center gap-2">
+                    <div className="p-3 rounded-xl bg-floodlight-amber/15 border border-floodlight-amber/35 text-turf-text text-xs font-bold flex items-center gap-2">
                       <CheckCircle2 size={15} className="shrink-0" aria-hidden="true" />
                       <span>Your selected slots have been restored.</span>
                     </div>
                   )}
 
-                  {/* Date Picker */}
-                  <div>
-                    <label htmlFor="booking-date" className="block text-xs font-extrabold uppercase tracking-wider text-studio-ink mb-2">
-                      Match Date
-                    </label>
+                  {/* 7-Day Quick Date Strip + Native Date Picker */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="booking-date" className="block text-xs font-extrabold uppercase tracking-wider text-studio-ink">
+                        Match Date (PKT)
+                      </label>
+                      <span className="text-[11px] font-semibold text-studio-subtle tabular-nums">
+                        {bookingDate}
+                      </span>
+                    </div>
+
+                    <div
+                      role="group"
+                      aria-label="Quick 7-day date strip"
+                      className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+                    >
+                      {quickDates.map((d) => {
+                        const active = bookingDate === d.date;
+                        return (
+                          <button
+                            key={d.date}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setDateOverride(d.date)}
+                            className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-left transition-colors shrink-0 cursor-pointer flex flex-col justify-center ${
+                              active
+                                ? 'bg-studio-ink text-studio-ground border-studio-ink'
+                                : 'bg-studio-ground text-studio-secondary border-studio-border hover:text-studio-ink hover:border-studio-border-strong'
+                            }`}
+                          >
+                            <span className="text-[11px] font-extrabold leading-tight">
+                              {d.dayLabel}
+                            </span>
+                            <span
+                              className={`text-[10px] font-semibold tabular-nums leading-tight mt-0.5 ${
+                                active ? 'text-studio-ground/80' : 'text-studio-subtle'
+                              }`}
+                            >
+                              {d.dateLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
                     <div className="relative">
-                      <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-studio-subtle" size={16} aria-hidden="true" />
+                      <Calendar className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-studio-subtle" size={16} aria-hidden="true" />
                       <input
                         id="booking-date"
                         type="date"
                         min={today}
-                        className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink tabular-nums hover:border-studio-border-strong focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors"
+                        className="w-full min-h-[44px] pl-9 pr-4 py-2 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink tabular-nums hover:border-studio-border-strong focus-visible:border-turf-lime outline-none transition-colors"
                         value={bookingDate}
                         onChange={(e) => setDateOverride(e.target.value)}
                       />
                     </div>
 
                     {!isDayAvailable && (
-                      <div className="mt-3 p-3 rounded-xl bg-studio-warning/10 border border-studio-warning/30 flex items-center gap-2 text-xs text-studio-warning font-medium">
+                      <div className="mt-2 p-3 rounded-xl bg-studio-warning/10 border border-studio-warning/30 flex items-center gap-2 text-xs text-studio-warning font-medium">
                         <AlertTriangle size={15} className="flex-shrink-0" aria-hidden="true" />
                         <span>Closed on {selectedDayCode}s. Open: {court.operating_days?.join(', ') || 'All Days'}.</span>
                       </div>
                     )}
                   </div>
 
-                  {/* Quick Hour Grid */}
-                  <div>
-                    <div className="flex items-baseline justify-between mb-2">
+                  {/* Session-Grouped Quick Slot Picker */}
+                  <div className="space-y-3">
+                    <div className="flex items-baseline justify-between">
                       <span className="text-xs font-extrabold uppercase tracking-wider text-studio-ink">
                         Quick Slot Pick
                       </span>
-                      <span className="text-[11px] text-studio-subtle">Tap to toggle</span>
+                      <div className="flex items-center gap-2">
+                        {selectedSlots.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSlots([])}
+                            className="text-[11px] font-bold text-turf-text hover:underline cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                        <span className="text-[11px] text-studio-subtle">12h PKT</span>
+                      </div>
                     </div>
+
                     {allSlots.length === 0 ? (
                       <div className="grid grid-cols-2 gap-2">
                         {[1, 2, 3, 4].map((i) => (
-                          <SkeletonBlock key={i} className="h-10 rounded-xl" />
+                          <SkeletonBlock key={i} className="h-11 rounded-xl" />
                         ))}
                       </div>
                     ) : (
-                      <div className="grid grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-0.5">
-                        {allSlots.map((slot) => {
-                          const booked = availability
-                            ? isSlotBooked(slot, bookingDate, availability.booked_slots)
-                            : false;
-                          const selected = selectedSlots.includes(slot.hour);
+                      <div className="space-y-3 max-h-72 overflow-y-auto pr-0.5">
+                        {(
+                          [
+                            { key: 'day', label: 'Day / Afternoon Session', prime: false },
+                            { key: 'prime', label: 'Prime Floodlights · 6 PM+', prime: true },
+                          ] as const
+                        ).map((group) => {
+                          const list = slotsBySession[group.key];
+                          if (list.length === 0) return null;
+
                           return (
-                            <button
-                              key={slot.hour}
-                              type="button"
-                              disabled={booked || !isDayAvailable}
-                              aria-pressed={selected}
-                              onClick={() => toggleSlot(slot.hour)}
-                              className={`py-2 px-2 rounded-xl text-xs font-bold tabular-nums transition-colors border flex flex-col items-center justify-center ${
-                                !isDayAvailable
-                                  ? 'bg-studio-muted/40 text-studio-subtle border-transparent cursor-not-allowed opacity-50'
-                                  : booked
-                                  ? 'bg-studio-danger/10 text-studio-danger/70 border-studio-danger/20 cursor-not-allowed line-through'
-                                  : selected
-                                  ? 'bg-turf-lime text-turf-ink border-turf-lime font-extrabold cursor-pointer shadow-sm'
-                                  : 'bg-studio-muted border-studio-border text-studio-ink hover:border-studio-border-strong cursor-pointer active:scale-[0.98]'
-                              }`}
-                            >
-                              <span className="whitespace-nowrap">{formatSlotRange(slot.hour)}</span>
-                              {slot.isNextDay && (
-                                <span className={`text-[10px] font-semibold leading-tight mt-0.5 ${selected ? 'text-turf-ink/80' : 'text-studio-subtle'}`}>
-                                  +1d Next Day
+                            <div key={group.key} className="space-y-1.5">
+                              <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-studio-subtle px-0.5">
+                                <span className="inline-flex items-center gap-1">
+                                  {group.prime ? (
+                                    <Moon size={11} className="text-turf-text" aria-hidden="true" />
+                                  ) : (
+                                    <Sun size={11} aria-hidden="true" />
+                                  )}
+                                  {group.label}
                                 </span>
-                              )}
-                            </button>
+                                {group.prime && (
+                                  <span className="text-turf-text">Floodlit</span>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-1.5">
+                                {list.map((slot) => {
+                                  const booked = availability
+                                    ? isSlotBooked(
+                                        slot,
+                                        bookingDate,
+                                        availability.booked_slots,
+                                        availability.slots
+                                      )
+                                    : false;
+                                  const passed = availability
+                                    ? isSlotPassed(slot, bookingDate, availability.slots)
+                                    : false;
+                                  const disabled = booked || passed || !isDayAvailable;
+                                  const selected = selectedSlots.includes(slot.hour);
+
+                                  return (
+                                    <button
+                                      key={`${slot.hour}-${slot.isNextDay ? 'next' : 'same'}`}
+                                      type="button"
+                                      disabled={disabled}
+                                      aria-pressed={selected}
+                                      onClick={() => toggleSlot(slot.hour)}
+                                      className={`min-h-[44px] py-2 px-2 rounded-xl text-[11px] font-bold tabular-nums transition-colors border flex flex-col items-center justify-center ${
+                                        !isDayAvailable
+                                          ? 'bg-studio-muted/40 text-studio-subtle border-transparent cursor-not-allowed opacity-50'
+                                          : booked
+                                          ? 'bg-studio-danger/10 text-studio-danger/85 border-studio-danger/25 cursor-not-allowed'
+                                          : passed
+                                          ? 'bg-studio-muted/40 text-studio-subtle border-studio-border cursor-not-allowed opacity-60'
+                                          : selected
+                                          ? 'bg-turf-lime text-turf-ink border-turf-lime font-extrabold cursor-pointer shadow-xs'
+                                          : 'bg-studio-muted border-studio-border text-studio-ink hover:border-studio-border-strong cursor-pointer'
+                                      }`}
+                                    >
+                                      <span className="flex items-center gap-1 whitespace-nowrap">
+                                        {!disabled && !selected && (
+                                          <span
+                                            className="w-1.5 h-1.5 rounded-full bg-[#10B981] shrink-0"
+                                            aria-hidden="true"
+                                          />
+                                        )}
+                                        <span className={booked ? 'line-through' : ''}>
+                                          {formatSlotRange(slot.hour)}
+                                        </span>
+                                      </span>
+                                      {booked ? (
+                                        <span className="text-[9px] font-bold uppercase tracking-wider mt-0.5">
+                                          Booked
+                                        </span>
+                                      ) : passed ? (
+                                        <span className="text-[9px] font-semibold uppercase tracking-wider mt-0.5">
+                                          Passed
+                                        </span>
+                                      ) : slot.isNextDay ? (
+                                        <span
+                                          className={`text-[9px] font-semibold mt-0.5 ${
+                                            selected ? 'text-turf-ink/80' : 'text-studio-subtle'
+                                          }`}
+                                        >
+                                          Next Morning
+                                        </span>
+                                      ) : null}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
                           );
                         })}
                       </div>
@@ -767,13 +916,13 @@ function CourtDetailsContent() {
                       Captain Contact
                     </label>
                     <div className="relative">
-                      <Phone className="absolute left-3 top-1/2 -translate-y-1/2 text-studio-subtle" size={15} aria-hidden="true" />
+                      <Phone className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-studio-subtle" size={15} aria-hidden="true" />
                       <input
                         id="contact-number"
                         type="tel"
                         required={!isGuest}
                         placeholder="e.g. 0300-1234567"
-                        className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink tabular-nums placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:border-studio-ink dark:focus-visible:border-turf-lime outline-none transition-colors"
+                        className="w-full min-h-[44px] pl-9 pr-4 py-2 rounded-xl border border-studio-border bg-studio-ground text-sm text-studio-ink tabular-nums placeholder:text-studio-subtle hover:border-studio-border-strong focus-visible:border-turf-lime outline-none transition-colors"
                         value={contactNumber}
                         onChange={(e) => setContactOverride(e.target.value)}
                       />
@@ -783,9 +932,9 @@ function CourtDetailsContent() {
 
                 {/* Perforated Tear Line with Side Punch Notches */}
                 <div className="relative flex items-center py-1" aria-hidden="true">
-                  <span className=" -ml-2.5 w-5 h-5 rounded-full bg-studio-ground border-r border-studio-border shrink-0" />
+                  <span className="-ml-2.5 w-5 h-5 rounded-full bg-studio-ground border-r border-studio-border shrink-0" />
                   <div className="flex-1 border-t-2 border-dashed border-studio-border-strong mx-1" />
-                  <span className=" -mr-2.5 w-5 h-5 rounded-full bg-studio-ground border-l border-studio-border shrink-0" />
+                  <span className="-mr-2.5 w-5 h-5 rounded-full bg-studio-ground border-l border-studio-border shrink-0" />
                 </div>
 
                 {/* Lower Stub: Fare Ledger & Lock Action */}
@@ -836,7 +985,7 @@ function CourtDetailsContent() {
                       <button
                         type="button"
                         onClick={saveDraftAndRedirectToLogin}
-                        className="w-full py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-sm font-extrabold uppercase tracking-wider rounded-xl transition-colors shadow-sm cursor-pointer tabular-nums"
+                        className="w-full min-h-[44px] py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-sm font-extrabold uppercase tracking-wider rounded-xl transition-colors shadow-sm cursor-pointer tabular-nums"
                       >
                         {selectedSlots.length > 0
                           ? `Sign In to Lock · ${formatPKR(totalCost)}`
@@ -851,13 +1000,13 @@ function CourtDetailsContent() {
                       type="submit"
                       disabled={bookingLoading || selectedSlots.length === 0 || !isContiguous() || !isDayAvailable}
                       aria-busy={bookingLoading}
-                      className="w-full py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-sm font-extrabold uppercase tracking-wider rounded-xl transition-colors disabled:opacity-45 disabled:cursor-not-allowed shadow-sm cursor-pointer tabular-nums"
+                      className="w-full min-h-[44px] py-3.5 bg-turf-lime hover:bg-turf-lime-hover active:bg-turf-lime-active text-turf-ink text-sm font-extrabold uppercase tracking-wider rounded-xl transition-colors disabled:opacity-45 disabled:cursor-not-allowed shadow-sm cursor-pointer tabular-nums"
                     >
                       {bookingLoading
-                        ? 'Locking Bay...'
+                        ? 'Confirming Booking...'
                         : selectedSlots.length === 0
-                        ? 'Select Slots to Lock'
-                        : `Lock Match Pass · ${formatPKR(totalCost)}`}
+                        ? 'Select Slots to Book'
+                        : `Confirm Booking · ${formatPKR(totalCost)}`}
                     </button>
                   )}
                 </div>

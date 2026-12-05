@@ -326,7 +326,7 @@ function AddCourtContent() {
                     type="checkbox"
                     checked={formData.has_ac}
                     onChange={(e) => setFormData({...formData, has_ac: e.target.checked})}
-                    className="w-4 h-4 accent-[#10B981]"
+                    className="w-4 h-4 accent-[#F59E0B]"
                   />
                   <span className="text-sm text-studio-ink font-medium">
                     Air Conditioned
@@ -338,7 +338,7 @@ function AddCourtContent() {
                     type="checkbox"
                     checked={formData.has_parking}
                     onChange={(e) => setFormData({...formData, has_parking: e.target.checked})}
-                    className="w-4 h-4 accent-[#10B981]"
+                    className="w-4 h-4 accent-[#F59E0B]"
                   />
                   <span className="text-sm text-studio-ink font-medium">
                     Parking Available

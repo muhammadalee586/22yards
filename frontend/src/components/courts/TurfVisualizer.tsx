@@ -2,15 +2,24 @@
 
 import React, { useMemo, useState } from 'react';
 import { Lightbulb, Wind, Car, Moon, Sun, Sunset, CalendarDays } from 'lucide-react';
-import { BookedSlot, Court } from '@/types';
-import { SlotItem, SlotTimeOfDay, getSlotTimeOfDay, isSlotBooked } from '@/lib/slots';
-import { formatSlotRange, formatTime24h } from '@/lib/format';
+import { AvailabilitySlot, BookedSlot, Court } from '@/types';
+import {
+  MatchSession,
+  SlotItem,
+  SlotTimeOfDay,
+  getSlotSession,
+  getSlotTimeOfDay,
+  isSlotBooked,
+  isSlotPassed,
+} from '@/lib/slots';
+import { formatSlotRange, formatTime12h } from '@/lib/format';
 
 interface TurfVisualizerProps {
   court: Court;
   allSlots: SlotItem[];
   bookingDate: string;
   bookedSlots: BookedSlot[];
+  serverSlots?: AvailabilitySlot[];
   selectedSlots: string[];
   isDayAvailable: boolean;
   isOvernight: boolean;
@@ -59,33 +68,33 @@ const TIME_OF_DAY_META: Record<
   }
 > = {
   day: {
-    label: 'Daylight · 06:00–16:59',
+    label: 'Daylight · 6:00 AM–4:59 PM',
     badgeClass: 'bg-studio-muted border-studio-border text-studio-ink',
     stageBg: 'linear-gradient(180deg, #E7E4DC 0%, #D5D0C5 100%)',
     stageBorder: 'border-studio-border-strong',
   },
   dusk: {
-    label: 'Golden Dusk · 17:00–18:59',
+    label: 'Golden Dusk · 5:00 PM–6:59 PM',
     badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35',
-    stageBg: 'linear-gradient(180deg, #3A2212 0%, #1F1714 58%, #16161A 100%)',
+    stageBg: 'linear-gradient(180deg, #3A2212 0%, #1F1714 58%, #12151C 100%)',
     stageBorder: 'border-amber-500/40',
   },
   night: {
-    label: 'Prime Floodlights · 19:00+',
-    badgeClass: 'bg-floodlight-amber/15 text-floodlight-amber border-floodlight-amber/35',
-    stageBg: 'linear-gradient(180deg, #09090B 0%, #0E0E10 60%, #16161A 100%)',
-    stageBorder: 'border-[#2A2A32]',
+    label: 'Prime Floodlights · 7:00 PM+',
+    badgeClass: 'bg-floodlight-amber/15 text-turf-text border-floodlight-amber/35',
+    stageBg: 'linear-gradient(180deg, #090A0D 0%, #12151C 62%, #191D27 100%)',
+    stageBorder: 'border-white/10',
   },
 };
 
-const TIMELINE_BANDS: Array<{
-  key: SlotTimeOfDay;
+const MATCH_SESSIONS: Array<{
+  key: MatchSession;
   title: string;
   windowLabel: string;
+  isPrime: boolean;
 }> = [
-  { key: 'day', title: 'Daylight', windowLabel: '06:00 – 16:59' },
-  { key: 'dusk', title: 'Golden Dusk', windowLabel: '17:00 – 18:59' },
-  { key: 'night', title: 'Prime Floodlights', windowLabel: '19:00+' },
+  { key: 'day', title: 'Day / Afternoon Session', windowLabel: 'Before 6:00 PM', isPrime: false },
+  { key: 'prime', title: 'Prime Floodlight Session', windowLabel: '6:00 PM onwards', isPrime: true },
 ];
 
 export default function TurfVisualizer({
@@ -93,6 +102,7 @@ export default function TurfVisualizer({
   allSlots,
   bookingDate,
   bookedSlots,
+  serverSlots,
   selectedSlots,
   isDayAvailable,
   isOvernight,
@@ -120,14 +130,13 @@ export default function TurfVisualizer({
     [allSlots, selectedSlots]
   );
 
-  const slotsByBand = useMemo(() => {
-    const grouped: Record<SlotTimeOfDay, SlotItem[]> = {
+  const slotsBySession = useMemo(() => {
+    const grouped: Record<MatchSession, SlotItem[]> = {
       day: [],
-      dusk: [],
-      night: [],
+      prime: [],
     };
     for (const slot of allSlots) {
-      grouped[getSlotTimeOfDay(slot.hour)].push(slot);
+      grouped[getSlotSession(slot)].push(slot);
     }
     return grouped;
   }, [allSlots]);
@@ -141,10 +150,10 @@ export default function TurfVisualizer({
       const last = orderedSelected[orderedSelected.length - 1];
       const lastH = parseInt(last.hour.split(':')[0], 10);
       const nextH = `${String((lastH + 1) % 24).padStart(2, '0')}:00`;
-      return `${formatTime24h(first.hour)} – ${formatTime24h(nextH)} (${orderedSelected.length} hr${orderedSelected.length > 1 ? 's' : ''})`;
+      return `${formatTime12h(first.hour)} – ${formatTime12h(nextH)} (${orderedSelected.length} hr${orderedSelected.length > 1 ? 's' : ''})`;
     }
     return isDayAvailable
-      ? 'Hover or tap any timeline band below to preview stadium lighting'
+      ? 'Tap available time blocks below to preview lighting & build your match duration'
       : 'Venue closed on selected day';
   }, [hoveredHour, orderedSelected, isDayAvailable]);
 
@@ -154,7 +163,7 @@ export default function TurfVisualizer({
   const isDay = timeOfDay === 'day';
 
   return (
-    <div className="bg-studio-surface border border-studio-border shadow-sm rounded-2xl p-6 md:p-8 space-y-6">
+    <div className="bg-studio-surface border border-studio-border shadow-sm rounded-2xl p-5 sm:p-6 md:p-8 space-y-6">
       {/* Header & Live Environment Badges */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -200,7 +209,7 @@ export default function TurfVisualizer({
         className={`relative rounded-2xl p-4 sm:p-6 overflow-hidden border transition-all duration-500 ${modeMeta.stageBorder}`}
         style={{ background: modeMeta.stageBg }}
       >
-        {/* Daylight Crisp Sun Wash (06:00 - 16:59) */}
+        {/* Daylight Crisp Sun Wash */}
         <div
           aria-hidden="true"
           className={`pointer-events-none absolute inset-0 transition-opacity duration-500 ${
@@ -212,7 +221,7 @@ export default function TurfVisualizer({
           }}
         />
 
-        {/* Golden Dusk Horizon Sweep (17:00 - 18:59) */}
+        {/* Golden Dusk Horizon Sweep */}
         <div
           aria-hidden="true"
           className={`pointer-events-none absolute inset-0 transition-opacity duration-500 ${
@@ -224,7 +233,7 @@ export default function TurfVisualizer({
           }}
         />
 
-        {/* Night Stadium Floodlight Corner Glows (19:00+) */}
+        {/* Night Stadium Floodlight Corner Glows */}
         <div
           aria-hidden="true"
           className={`pointer-events-none absolute inset-0 transition-opacity duration-500 ${
@@ -248,7 +257,7 @@ export default function TurfVisualizer({
                 ? '14px 26px 38px rgba(17, 17, 19, 0.28), inset 0 1px 0 rgba(255,255,255,0.35)'
                 : isDusk
                 ? '18px 28px 44px rgba(20, 10, 4, 0.55), inset 0 0 28px rgba(245, 158, 11, 0.18)'
-                : '0 24px 48px rgba(0, 0, 0, 0.72), 0 0 28px rgba(16, 185, 129, 0.18)',
+                : '0 24px 48px rgba(0, 0, 0, 0.72), 0 0 28px rgba(245, 158, 11, 0.16)',
             }}
           >
             {/* 4 Diagonal Stadium Floodlight Beams (Night Only) */}
@@ -323,10 +332,10 @@ export default function TurfVisualizer({
                 key={idx}
                 className={`absolute ${pos} z-10 flex items-center justify-center w-6 h-6 rounded-full border transition-all duration-300 ${
                   isNight
-                    ? 'bg-amber-300 border-amber-100 text-[#09090B] shadow-[0_0_20px_rgba(245,158,11,0.9)]'
+                    ? 'bg-amber-300 border-amber-100 text-[#090A0D] shadow-[0_0_20px_rgba(245,158,11,0.9)]'
                     : isDusk
-                    ? 'bg-amber-500/85 border-amber-300 text-[#09090B] shadow-[0_0_10px_rgba(245,158,11,0.45)]'
-                    : 'bg-[#1F1F24] border-[#3E3E4A] text-[#9CA3AF]'
+                    ? 'bg-amber-500/85 border-amber-300 text-[#090A0D] shadow-[0_0_10px_rgba(245,158,11,0.45)]'
+                    : 'bg-[#191D27] border-white/15 text-[#94A3B8]'
                 }`}
                 title={
                   isNight
@@ -357,7 +366,7 @@ export default function TurfVisualizer({
             {/* Inner Boundary Oval */}
             <div
               className={`absolute inset-4 rounded-xl border pointer-events-none transition-colors duration-500 ${
-                isNight ? 'border-emerald-400/45' : 'border-white/30'
+                isNight ? 'border-amber-400/35' : 'border-white/30'
               }`}
             />
 
@@ -365,7 +374,7 @@ export default function TurfVisualizer({
             <div
               className={`absolute inset-y-4 left-1/2 -translate-x-1/2 w-24 sm:w-28 rounded-md border shadow-inner transition-all duration-300 ${
                 orderedSelected.length > 0
-                  ? 'border-emerald-300 ring-2 ring-emerald-400/90 shadow-[0_0_26px_rgba(16,185,129,0.45)]'
+                  ? 'border-amber-300 ring-2 ring-amber-400/90 shadow-[0_0_26px_rgba(245,158,11,0.45)]'
                   : isNight
                   ? 'border-amber-200/60 shadow-[0_0_24px_rgba(245,158,11,0.22)]'
                   : 'border-white/45'
@@ -390,7 +399,7 @@ export default function TurfVisualizer({
                     className="w-1 h-2.5 rounded-sm bg-amber-100 transition-shadow duration-500"
                     style={{
                       boxShadow: isDay
-                        ? '4px 3px 2px rgba(17, 17, 19, 0.45)'
+                        ? '4px 3px 2px rgba(9, 10, 13, 0.45)'
                         : isDusk
                         ? '7px 4px 3px rgba(67, 20, 7, 0.55)'
                         : '0 0 6px rgba(254, 243, 199, 0.7)',
@@ -407,7 +416,7 @@ export default function TurfVisualizer({
                       ? 'bg-rose-950/90 text-rose-200 border border-rose-800/60'
                       : orderedSelected.length > 0
                       ? 'bg-turf-lime text-turf-ink'
-                      : 'bg-[#0E0E10]/90 text-[#F4F4F6] border border-[#2A2A32]'
+                      : 'bg-[#090A0D]/90 text-[#F8FAFC] border border-white/15'
                   }`}
                 >
                   {!isDayAvailable
@@ -436,7 +445,7 @@ export default function TurfVisualizer({
                     className="w-1 h-2.5 rounded-sm bg-amber-100 transition-shadow duration-500"
                     style={{
                       boxShadow: isDay
-                        ? '4px 3px 2px rgba(17, 17, 19, 0.45)'
+                        ? '4px 3px 2px rgba(9, 10, 13, 0.45)'
                         : isDusk
                         ? '7px 4px 3px rgba(67, 20, 7, 0.55)'
                         : '0 0 6px rgba(254, 243, 199, 0.7)',
@@ -449,75 +458,113 @@ export default function TurfVisualizer({
         </div>
       </div>
 
-      {/* 3-Band Stadium Timeline Tape */}
+      {/* Session-Grouped Stadium Timeline Tape */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-studio-secondary">
           <span className="font-bold flex items-center gap-1.5 tabular-nums uppercase tracking-wider text-[11px]">
             <CalendarDays size={14} className="text-turf-text" aria-hidden="true" />
-            Stadium Timeline Tape · {bookingDate}
+            PKT Session Timeline · {bookingDate}
           </span>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-[#10B981] inline-block" /> Slot Open
+            </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-turf-lime inline-block" /> Selected
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <Sunset size={11} className="text-floodlight-amber" aria-hidden="true" /> Dusk
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Moon size={11} className="text-floodlight-amber" aria-hidden="true" /> Floodlights
-            </span>
-            <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-studio-danger/30 border border-studio-danger/40 inline-block" /> Booked
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-studio-muted border border-studio-border inline-block opacity-60" /> Passed
             </span>
           </div>
         </div>
 
         <div className="space-y-3">
-          {TIMELINE_BANDS.map((band) => {
-            const bandSlots = slotsByBand[band.key];
-            if (bandSlots.length === 0) return null;
+          {MATCH_SESSIONS.map((session) => {
+            const sessionSlots = slotsBySession[session.key];
+            if (sessionSlots.length === 0) return null;
 
             return (
               <div
-                key={band.key}
-                className="p-3.5 rounded-xl bg-studio-ground border border-studio-border space-y-2.5"
+                key={session.key}
+                className="p-4 rounded-xl bg-studio-ground border border-studio-border space-y-3"
               >
-                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider">
-                  <span className="inline-flex items-center gap-1.5 text-studio-ink">
-                    {band.key === 'day' && <Sun size={12} className="text-studio-secondary" aria-hidden="true" />}
-                    {band.key === 'dusk' && <Sunset size={12} className="text-floodlight-amber" aria-hidden="true" />}
-                    {band.key === 'night' && <Moon size={12} className="text-floodlight-amber" aria-hidden="true" />}
-                    <span>{band.title}</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {session.isPrime ? (
+                      <Moon size={14} className="text-turf-text" aria-hidden="true" />
+                    ) : (
+                      <Sun size={14} className="text-studio-secondary" aria-hidden="true" />
+                    )}
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-studio-ink">
+                      {session.title}
+                    </span>
+                    {session.isPrime && (
+                      <span className="px-2 py-0.5 rounded-md bg-floodlight-amber/15 border border-floodlight-amber/35 text-[10px] font-extrabold uppercase tracking-wider text-turf-text">
+                        Floodlights
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] font-semibold text-studio-subtle tabular-nums">
+                    {session.windowLabel}
                   </span>
-                  <span className="text-studio-subtle tabular-nums">{band.windowLabel}</span>
                 </div>
 
-                <div className="flex flex-wrap gap-1.5">
-                  {bandSlots.map((slot) => {
-                    const booked = isSlotBooked(slot, bookingDate, bookedSlots);
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                  {sessionSlots.map((slot) => {
+                    const booked = isSlotBooked(slot, bookingDate, bookedSlots, serverSlots);
+                    const passed = isSlotPassed(slot, bookingDate, serverSlots);
+                    const disabled = booked || passed || !isDayAvailable;
                     const selected = selectedSlots.includes(slot.hour);
 
                     return (
                       <button
-                        key={slot.hour}
+                        key={`${slot.hour}-${slot.isNextDay ? 'next' : 'same'}`}
                         type="button"
-                        disabled={booked || !isDayAvailable}
+                        disabled={disabled}
                         aria-pressed={selected}
                         onClick={() => onToggleSlot(slot.hour)}
                         onMouseEnter={() => setHoveredHour(slot.hour)}
                         onMouseLeave={() => setHoveredHour(null)}
-                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold tabular-nums transition-colors border flex items-center gap-1.5 ${
+                        className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-bold tabular-nums transition-colors border flex flex-col items-center justify-center ${
                           !isDayAvailable
-                            ? 'bg-studio-muted/50 text-studio-subtle border-transparent cursor-not-allowed opacity-50'
+                            ? 'bg-studio-muted/40 text-studio-subtle border-transparent cursor-not-allowed opacity-50'
                             : booked
-                            ? 'bg-studio-danger/10 text-studio-danger/75 border-studio-danger/25 cursor-not-allowed line-through'
+                            ? 'bg-studio-danger/10 text-studio-danger/85 border-studio-danger/25 cursor-not-allowed'
+                            : passed
+                            ? 'bg-studio-muted/40 text-studio-subtle border-studio-border cursor-not-allowed opacity-60'
                             : selected
-                            ? 'bg-turf-lime text-turf-ink border-turf-lime font-extrabold cursor-pointer'
-                            : 'bg-studio-surface text-studio-ink border-studio-border hover:border-studio-border-strong cursor-pointer active:scale-[0.98]'
+                            ? 'bg-turf-lime text-turf-ink border-turf-lime font-extrabold cursor-pointer shadow-xs'
+                            : 'bg-studio-surface text-studio-ink border-studio-border hover:border-studio-border-strong cursor-pointer'
                         }`}
                       >
-                        <span>{formatSlotRange(slot.hour)}</span>
-                        {slot.isNextDay && <span className="opacity-70 text-[10px]">+1d</span>}
+                        <span className="flex items-center gap-1.5 whitespace-nowrap">
+                          {!disabled && !selected && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] shrink-0" aria-hidden="true" />
+                          )}
+                          <span className={booked ? 'line-through' : ''}>
+                            {formatSlotRange(slot.hour)}
+                          </span>
+                        </span>
+                        {booked ? (
+                          <span className="text-[10px] font-bold uppercase tracking-wider mt-0.5">
+                            Booked
+                          </span>
+                        ) : passed ? (
+                          <span className="text-[10px] font-semibold uppercase tracking-wider mt-0.5">
+                            Passed
+                          </span>
+                        ) : slot.isNextDay ? (
+                          <span
+                            className={`text-[10px] font-semibold mt-0.5 ${
+                              selected ? 'text-turf-ink/80' : 'text-studio-subtle'
+                            }`}
+                          >
+                            Next Morning
+                          </span>
+                        ) : null}
                       </button>
                     );
                   })}
